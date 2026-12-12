@@ -49,9 +49,23 @@ resource "github_repository" "this" {
 
   archived = false
 
+  security_and_analysis {
+    secret_scanning {
+      status = "enabled"
+    }
+    secret_scanning_push_protection {
+      status = "enabled"
+    }
+  }
+
   lifecycle {
     prevent_destroy = true
   }
+}
+
+resource "github_repository_dependabot_security_updates" "this" {
+  repository = github_repository.this.name
+  enabled    = true
 }
 
 # ─── Branch ruleset ──────────────────────────────────────────────────
