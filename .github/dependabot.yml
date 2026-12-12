@@ -26,7 +26,8 @@ updates:
     # human/AI review rather than automated merging.
     ignore:
       - dependency-name: "*"
-        update-types: ["version-update:semver-major"]
+        update-types:
+          - "version-update:semver-major"
     # Roll every GitHub Actions update into a single daily PR
     # instead of one per action; reviewing the SHA-pinned bumps
     # together cuts merge overhead substantially.
