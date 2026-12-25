@@ -56,6 +56,7 @@ variable "allowed_action_patterns" {
   type        = list(string)
   default = [
     "dependabot/fetch-metadata@*",
+    "golangci/golangci-lint-action@*",
     "jdx/mise-action@*",
     "opentofu/setup-opentofu@*",
     "oven-sh/setup-bun@*",
