@@ -317,7 +317,7 @@ jobs:
               Behaviour that the base has right, or less wrong, belongs in `findings`,
               whatever the checker called it. `worse` asks that once more of each
               entry: true if the code now does something worse than on the base,
-              however rare. Such an entry is posted as a finding.
+              however rare. Such an entry is treated as a finding.
             - Leave out of both style, what a check that the repository runs already
               reports, and what `previous.md` already holds in any wording, whether
               or not it is mended by now. Only a finding whose author answered that it
@@ -331,7 +331,8 @@ jobs:
             - `dropped`: every other candidate, each with the checker's verdict and
               reason. `refuted` is only for a claim that is false, `already reported`
               for one that is true but left out of the other lists because a check or
-              `previous.md` has it.
+              `previous.md` has it. The number of what a review kept back reports
+              nothing: do not take a candidate for reported because of it.
             - Every candidate a checker was given is in one of the three lists, once,
               unless it was merged into another or made two entries as below. `checked`
               is how many there were.
@@ -391,8 +392,7 @@ jobs:
           lists["minor"] = [m for m in lists["minor"] if not m["worse"]]
           kept, minor, dropped = ([e for e in entries if shown_to_all(e)] for entries in lists.values())
           hidden = collections.Counter(
-              "minor" if name == "minor" else
-              e["verdict"] if e.get("verdict") in ("refuted", "already reported") else "gaps"
+              "others" if name == "minor" or e.get("verdict") in ("refuted", "already reported") else "gaps"
               for name, entries in lists.items() for e in entries if not shown_to_all(e))
           gaps = hidden["gaps"]
           verdicts = collections.Counter(d["verdict"] for d in dropped)
@@ -410,8 +410,7 @@ jobs:
               ("Minor points listed", len(minor)),
               ("Candidates dropped", f"{len(dropped)} (" + ", ".join(
                   f"{verdicts[v]} {v}" for v in ("refuted", "pre-existing", "uncertain", "already reported")) + ")"),
-              ("Kept back", f"{sum(hidden.values())} (" + ", ".join(
-                  f"{hidden[k]} {k}" for k in ("gaps", "refuted", "already reported", "minor")) + ")"),
+              ("Kept back", f"{sum(hidden.values())} ({gaps} gaps, {hidden['others']} others)"),
               ("Tokens in / cache written / cache read / out", " / ".join(
                   map(tokens, ("inputTokens", "cacheCreationInputTokens", "cacheReadInputTokens", "outputTokens")))),
               ("Cost at API prices", f"${run.get('total_cost_usd', 0):.2f}"),
@@ -466,7 +465,7 @@ jobs:
                       + (f"what changed since {env['LAST']}" if env["SCOPE"] == "update" else "the whole pull request")
                       + " on your own machine, and do not write about them in public before the fix.\n")
               elif not kept:
-                  body += "\nNo defect found.\n"
+                  body += "\nNo new defect found.\n" if hidden else "\nNo defect found.\n"
               for f in rest:
                   body += f"\n---\n\n`{f['path']}:{f['line']}` {text_of(f)}\n"
               if minor:
