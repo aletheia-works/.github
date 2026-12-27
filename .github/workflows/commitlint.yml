@@ -112,7 +112,7 @@ jobs:
       # fork PR. Stay quiet on success to mirror the comment-side
       # behaviour — the green check is already the success signal.
       - name: Write commitlint result to Step Summary
-        if: always() && github.event_name == 'pull_request' && steps.result.outputs.is_success == 'false'
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.result.outputs.is_success == 'false' }}
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           ACTOR: ${{ github.actor }}
@@ -152,7 +152,12 @@ jobs:
         # GITHUB_TOKEN to read-only regardless of the `permissions:`
         # block, so `issues/comments` POST 403s. The Step Summary above
         # carries the same failure content for fork-PR authors.
-        if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        # Skip as well when there is no result, as in a cancelled run or
+        # after a failed setup: that is not a commitlint failure.
+        if: >-
+          !cancelled() && steps.result.outputs.is_success != '' &&
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           IS_SUCCESS: ${{ steps.result.outputs.is_success }}
