@@ -199,11 +199,10 @@ jobs:
 
             let body;
             if (isSuccess) {
-              const title = context.payload.pull_request.title.replaceAll('`', "'");
               body = [
-                '## ✅ Commitlint passed',
+                '## ✅ Earlier commitlint failure resolved',
                 '',
-                `Earlier commitlint failure on this PR has been resolved — all commits up to \`${sha}\` and the title \`${title}\` follow the [Conventional Commits specification](https://www.conventionalcommits.org/en/v1.0.0/).`,
+                `An earlier commitlint failure on this PR was resolved in [this run](${runUrl}). Whether the PR follows the [Conventional Commits specification](https://www.conventionalcommits.org/en/v1.0.0/) now is what the check on its latest commit shows.`,
                 '',
                 marker,
               ].join('\n');
