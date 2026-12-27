@@ -7,6 +7,8 @@ name: Check Conventional Commit
 #     (failure resolved)".
 #   - Success on a clean PR (no prior failure comment) → stay quiet, no
 #     comment is created. The check status itself is the signal.
+#   - No result, as in a run that was cancelled first or whose setup failed →
+#     leave the comments as they are.
 # This avoids the "✅ Commitlint passed" noise on every PR that never
 # failed in the first place.
 #
@@ -85,6 +87,8 @@ jobs:
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
+          # A cancelled run ends without a result, not with a failure.
+          trap 'exit 130' INT TERM
           bun commitlint --from "$BASE_SHA" --to "$HEAD_SHA" --verbose \
             &> >(tee commitlint.log) || STATUS=$?
           # A squash merge titles the commit with the PR title, or with the
@@ -112,7 +116,7 @@ jobs:
       # fork PR. Stay quiet on success to mirror the comment-side
       # behaviour — the green check is already the success signal.
       - name: Write commitlint result to Step Summary
-        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.result.outputs.is_success == 'false' }}
+        if: always() && github.event_name == 'pull_request' && steps.result.outputs.is_success == 'false'
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           ACTOR: ${{ github.actor }}
@@ -152,10 +156,11 @@ jobs:
         # GITHUB_TOKEN to read-only regardless of the `permissions:`
         # block, so `issues/comments` POST 403s. The Step Summary above
         # carries the same failure content for fork-PR authors.
-        # Skip as well when there is no result, as in a cancelled run or
-        # after a failed setup: that is not a commitlint failure.
+        # Skip as well when there is no result, as in a run that was
+        # cancelled first or whose setup failed: that is not a commitlint
+        # failure. A result is reported even if the run is cancelled then.
         if: >-
-          !cancelled() && steps.result.outputs.is_success != '' &&
+          always() && steps.result.outputs.is_success != '' &&
           github.event_name == 'pull_request' &&
           github.event.pull_request.head.repo.full_name == github.repository
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
@@ -197,7 +202,7 @@ jobs:
               body = [
                 '## ✅ Commitlint passed',
                 '',
-                'Earlier commitlint failure on this PR has been resolved — all commits now follow the [Conventional Commits specification](https://www.conventionalcommits.org/en/v1.0.0/).',
+                `Earlier commitlint failure on this PR has been resolved — all commits up to \`${sha}\` follow the [Conventional Commits specification](https://www.conventionalcommits.org/en/v1.0.0/).`,
                 '',
                 marker,
               ].join('\n');
@@ -248,5 +253,6 @@ jobs:
             }
 
       - name: Fail if commitlint failed
-        if: steps.result.outputs.is_success == 'false'
+        # Also when the validation ended without a result.
+        if: github.event_name == 'pull_request' && steps.result.outputs.is_success != 'true'
         run: exit 1
