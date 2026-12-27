@@ -79,7 +79,9 @@ jobs:
           base="$(pr merge-base "$BASE" "$HEAD")"
           changes "$base" "$HEAD" > review-input/pr.diff
           {
-            jq -r '.pull_request | "Title: \(.title)\n\n\(.body // "")"' "$GITHUB_EVENT_PATH"
+            # As they are now: the event has them as they were at the push, and
+            # the job may have waited long.
+            gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" --jq '"Title: \(.title)\n\n\(.body // "")"'
             printf '\nChanged files:\n'
             changes --stat=200 "$base" "$HEAD"
           } > review-input/pr.md
@@ -114,7 +116,10 @@ jobs:
               scope=none
             else
               scope=update
-              { changes --name-only -z "$old" "$last"; changes --name-only -z "$base" "$HEAD"; } |
+              # Without renames, to have the old name too: the base has its
+              # changes to a file that the pull request renames under that one.
+              names() { changes --no-renames --name-only -z "$@"; }
+              { names "$old" "$last"; names "$base" "$HEAD"; } |
                 sort -zu > "$RUNNER_TEMP/files"
               files=()
               while IFS= read -r -d '' file; do files+=("$file"); done < "$RUNNER_TEMP/files"
@@ -367,7 +372,8 @@ jobs:
             - `complete`: false if a part of what was to be reviewed was not read, or a
               reviewer or checker failed.
             - `summary`: two or three sentences on what was reviewed and what could not
-              be checked. The findings and the minor points stand apart from it.
+              be checked, with what was left out of the list for viewpoint 7. The
+              findings and the minor points stand apart from it.
 
       - name: Post the review
         if: ${{ !cancelled() && steps.claude.outputs.execution_file != '' }}
