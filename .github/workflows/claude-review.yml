@@ -69,6 +69,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           NUMBER: ${{ github.event.pull_request.number }}
           BASE: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
@@ -80,12 +81,16 @@ jobs:
           changes "$base" "$HEAD" > review-input/pr.diff
           # The title and the description as they are now, as the job may have
           # waited long; those of the event if that fails, or if the pull request
-          # has another head by now, which they would be about.
-          if ! now="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" --jq 'select(.head.sha == env.HEAD)')"; then
+          # has another head or base branch by now, which they would be about.
+          if ! now="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" \
+            --jq 'select(.head.sha == env.HEAD and .base.ref == env.BASE_REF)')"; then
             now=""
           fi
+          if [ -z "$now" ]; then
+            now="$(jq .pull_request "$GITHUB_EVENT_PATH")"
+          fi
           {
-            jq -r '"Title: \(.title)\n\n\(.body // "")"' <<< "${now:-$(jq .pull_request "$GITHUB_EVENT_PATH")}"
+            jq -r '"Title: \(.title)\n\n\(.body // "")"' <<< "$now"
             printf '\nChanged files:\n'
             changes --stat=200 "$base" "$HEAD"
           } > review-input/pr.md

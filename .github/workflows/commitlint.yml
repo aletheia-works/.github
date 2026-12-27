@@ -3,13 +3,13 @@ name: Check Conventional Commit
 # Validates commit messages against the Conventional Commits specification
 # (https://www.conventionalcommits.org/). On pull_request events:
 #   - Failure → post (or update) the failure comment.
-#   - Success after a prior failure → update the existing comment to "passed
-#     (failure resolved)".
+#   - Success after a prior failure → update the existing comment to
+#     "Earlier commitlint failure resolved".
 #   - Success on a clean PR (no prior failure comment) → stay quiet, no
 #     comment is created. The check status itself is the signal.
 #   - No result, as in a run that was cancelled first or whose setup failed →
 #     leave the comments as they are.
-# This avoids the "✅ Commitlint passed" noise on every PR that never
+# This avoids the noise of a success comment on every PR that never
 # failed in the first place.
 #
 # Triggers:
@@ -202,7 +202,7 @@ jobs:
               body = [
                 '## ✅ Earlier commitlint failure resolved',
                 '',
-                `An earlier commitlint failure on this PR was resolved in [this run](${runUrl}). Whether the PR follows the [Conventional Commits specification](https://www.conventionalcommits.org/en/v1.0.0/) now is what the check on its latest commit shows.`,
+                'An earlier commitlint failure on this PR was resolved. This comment can be older than the latest changes; the checks of the PR have the latest result.',
                 '',
                 marker,
               ].join('\n');
