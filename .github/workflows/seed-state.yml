@@ -40,25 +40,40 @@ name: Seed Terraform State (import mode)
 on:
   workflow_call:
     inputs:
-      state_b64:
-        description: 'Existing local state encoded as base64. Never pass credentials.'
+      import_address:
+        description: 'tofu resource address to import (e.g. github_team.security_managers).'
         required: true
         type: string
-      state_sha256:
-        description: 'SHA256 of the decoded state file.'
+      import_id:
+        description: 'GitHub-side id understood by the resource type (numeric id, slug, etc.).'
         required: true
         type: string
+      working_directory:
+        description: 'Directory containing the tofu module to import into.'
+        required: false
+        type: string
+        default: infra/github-org
       state_artifact_name:
+        description: "Artifact name to publish the updated state under. Match the target module's caller workflow."
+        required: false
         type: string
         default: terraform-state
       state_run_id_variable:
+        description: "Repo variable to point at this run-id. Match the target module's caller workflow."
+        required: false
         type: string
         default: LATEST_APPLY_RUN_ID
+      start_from_empty_state:
+        description: "Import into an empty state when the recorded state artifact cannot be downloaded (it expired or was deleted). Every other resource must then be imported again."
+        required: false
+        type: boolean
+        default: false
+
     secrets:
       TF_TOKEN_GITHUB:
         required: true
       TF_STATE_PASSPHRASE:
-        required: false
+        required: true
   workflow_dispatch:
     inputs:
       import_address:
@@ -103,7 +118,6 @@ concurrency:
 
 jobs:
   import:
-    if: inputs.state_b64 == ''
     name: Tofu import
     runs-on: ubuntu-latest
 
@@ -202,6 +216,24 @@ jobs:
           echo "==> Resources in state after import:"
           tofu state list
 
+      # Do not publish plaintext even if state encryption was misconfigured.
+      - name: Require encrypted state before upload
+        working-directory: ${{ inputs.working_directory }}
+        run: |
+          set -euo pipefail
+          if ! jq -es '
+            length == 1 and (.[0] |
+              type == "object" and
+              (.encryption_version | type == "string" and length > 0) and
+              (.encrypted_data | type == "string" and length > 0) and
+              (.meta | type == "object") and
+              ((has("version") or has("resources") or has("outputs")) | not)
+            )
+          ' terraform.tfstate >/dev/null 2>&1; then
+            echo "::error::Expected an encrypted OpenTofu state file. Refusing to upload state."
+            exit 1
+          fi
+
       # Persist the new state for subsequent plan/apply runs to consume.
       - name: Upload updated state artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -210,6 +242,7 @@ jobs:
           path: ${{ inputs.working_directory }}/terraform.tfstate
           retention-days: 90
           overwrite: true
+          if-no-files-found: error
 
       # Point the run-id repo variable at this run so plan/apply callers
       # download the artifact published above. Uses TF_TOKEN_GITHUB
@@ -255,43 +288,3 @@ jobs:
             echo "- \`${STATE_RUN_ID_VARIABLE}\` set to \`${{ github.run_id }}\`"
             echo "- Next Terraform Plan/Apply targeting this module will start from the updated state."
           } >> "$GITHUB_STEP_SUMMARY"
-
-  seed:
-    name: Seed existing Terraform state
-    if: inputs.state_b64 != '' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Refuse to replace a configured CI state
-        env:
-          EXISTING_RUN_ID: ${{ vars[inputs.state_run_id_variable] }}
-        run: |
-          set -euo pipefail
-          test -z "$EXISTING_RUN_ID"
-      - name: Decode and verify existing state
-        env:
-          STATE_B64: ${{ inputs.state_b64 }}
-          EXPECTED_SHA256: ${{ inputs.state_sha256 }}
-        run: |
-          set -euo pipefail
-          echo "::add-mask::$STATE_B64"
-          [[ "$EXPECTED_SHA256" =~ ^[a-f0-9]{64}$ ]]
-          mkdir state
-          printf '%s' "$STATE_B64" | base64 --decode > state/terraform.tfstate
-          printf '%s  state/terraform.tfstate\n' "$EXPECTED_SHA256" | sha256sum --check --strict
-          jq -e '.version == 4 and (.serial | type == "number") and (.lineage | type == "string" and length > 0) and (.resources | type == "array" and length > 0)' state/terraform.tfstate > /dev/null
-      - name: Upload existing state
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: ${{ inputs.state_artifact_name }}
-          path: state/terraform.tfstate
-          retention-days: 90
-          if-no-files-found: error
-      - name: Point subsequent CI at this state
-        env:
-          GH_TOKEN: ${{ secrets.TF_TOKEN_GITHUB }}
-          STATE_RUN_ID_VARIABLE: ${{ inputs.state_run_id_variable }}
-          STATE_RUN_ID: ${{ github.run_id }}
-        run: |
-          set -euo pipefail
-          gh variable set "$STATE_RUN_ID_VARIABLE" --repo "$GITHUB_REPOSITORY" --body "$STATE_RUN_ID"
