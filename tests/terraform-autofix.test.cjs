@@ -24,7 +24,7 @@ function script(name) {
   return new AsyncFunction('github', 'context', 'core', source.join('\n'));
 }
 
-const event = { number: 118, head: { sha: 'abc', repo: { full_name: 'org/repo' } } };
+const event = { number: 118, head: { sha: 'abc', repo: { full_name: 'fork/repo' } } };
 const current = { state: 'open', head: event.head };
 const closed = { ...current, state: 'closed' };
 const newHead = { ...current, head: { ...event.head, sha: 'new' } };
@@ -36,7 +36,7 @@ async function run(name, pr) {
   const notices = [];
   await script(name)(
     { rest: { pulls: { get: async args => {
-      assert.equal(args.pull_number, 118);
+      assert.deepEqual(args, { owner: 'org', repo: 'repo', pull_number: 118 });
       if (pr instanceof Error) throw pr;
       return { data: pr };
     } } } },
@@ -102,8 +102,9 @@ const pushScript = block('Commit and push fixes').split('        run: |\n')[1]
 // implementation of the decision logic; no network or repository is touched.
 const fixture = `
 counter=$(mktemp)
-trap 'rm -f "$counter"' EXIT
+trap 'echo "PR API reads: $(cat "$counter")"; rm -f "$counter"' EXIT
 echo 0 > "$counter"
+added=false
 committed=false
 ancestor_checked=false
 gh() {
@@ -119,10 +120,10 @@ gh() {
     moved) body='{"state":"open","head":{"sha":"new","repo":{"full_name":"fork/repo"}}}' ;;
     closed) body='{"state":"closed","head":{"sha":"abc","repo":{"full_name":"fork/repo"}}}' ;;
     renamed) body='{"state":"open","head":{"sha":"abc","repo":{"full_name":"org/renamed"}}}' ;;
-    plain502) echo 'fixture non-JSON gateway response'; echo "gh: HTTP 502" >&2; return 1 ;;
+    plain502) echo 'private response fixture: non-JSON gateway'; echo "gh: HTTP 502" >&2; return 1 ;;
     html502) echo 'invalid character < looking for beginning of value: private response fixture' >&2; return 1 ;;
     network) echo 'dial tcp: lookup private network fixture: no such host' >&2; return 1 ;;
-    401|403|404|429|502|503) echo "gh: fixture failure (HTTP $status)" >&2; return 1 ;;
+    401|403|404|408|429|500|502|503|504) echo "gh: private response fixture (HTTP $status)" >&2; return 1 ;;
     *) echo "Unexpected API request" >&2; return 99 ;;
   esac
   printf '%s\\n' "$body" | "$AUTOFIX_TEST_JQ" -r "$4"
@@ -130,9 +131,11 @@ gh() {
 sleep() { echo "retry $1" >&2; }
 git() {
   case "$1" in
-    diff) return "$DIFF_STATUS" ;;
-    config|add) return 0 ;;
-    commit) committed=true; echo 'commit called'; return 0 ;;
+    diff) if [ "$2" = --quiet ]; then return "$DIFF_STATUS"; else return 0; fi ;;
+    config) return 0 ;;
+    add) [ "$2" = -A ] || return 99; added=true ;;
+    commit) [ "$2 $3" = '-m format' ] && [ "$added" = true ] || return 99
+      committed=true; echo 'commit called'; return 0 ;;
     rev-parse) if [ "$committed" = true ]; then echo fix; else echo abc; fi ;;
     merge-base) [ "$2 $3 $4" = "--is-ancestor abc HEAD" ] || return 99
       ancestor_checked=true; echo 'ancestry checked' ;;
@@ -174,12 +177,14 @@ test('no formatting changes needs no API call or push', () => {
   assert.equal(result.status, 0, result.output);
   assert.match(result.output, /No formatting changes/);
   assert.doesNotMatch(result.output, /commit called|push called/);
+  assert.match(result.output, /PR API reads: 0/);
 });
 test('transient API failure retries before push', () => {
-  for (const status of ['502', 'plain502', 'html502', 'network']) {
+  for (const status of ['408', '500', '502', '503', '504', 'plain502', 'html502', 'network']) {
     const result = push(status + ' current');
     assert.equal(result.status, 0, result.output);
     assert.match(result.output, /retry 1/);
+    assert.match(result.output, /PR API reads: 2/);
     assert.match(result.output, /commit called[\s\S]*ancestry checked[\s\S]*push called/);
     assert.doesNotMatch(result.output, /private (response|network) fixture/);
   }
@@ -191,6 +196,11 @@ test('persistent or permanent API failure never pushes', () => {
     assert.match(result.output, /Cannot verify the current PR/);
     assert.doesNotMatch(result.output, /commit called|push called/);
     assert.equal((result.output.match(/retry \d/g) || []).length, sequence.includes(' ') ? 2 : 0);
+    assert.match(result.output, new RegExp('PR API reads: ' + (sequence.includes(' ') ? 3 : 1) + '\\b'));
+    assert.doesNotMatch(result.output, /private (response|network) fixture/);
+    if (sequence === '403') assert.match(result.output, /HTTP 403 \(permission or rate limit\)/);
+    if (sequence === '429') assert.match(result.output, /HTTP 429 \(rate limit; retry later\)/);
+    if (sequence.startsWith('network')) assert.match(result.output, /transport or response error/);
   }
 });
 test('closed, moved and renamed PRs skip before any commit', () => {
@@ -205,6 +215,7 @@ test('successful push needs only the first API read', () => {
   const result = push('current');
   assert.equal(result.status, 0, result.output);
   assert.match(result.output, /commit called[\s\S]*ancestry checked[\s\S]*push called/);
+  assert.match(result.output, /PR API reads: 1/);
 });
 test('failed push is verified, including bounded transient retry', () => {
   for (const [status, expected, message] of [
@@ -224,5 +235,6 @@ test('failed push is verified, including bounded transient retry', () => {
     assert.match(result.output, message);
     assert.doesNotMatch(result.output, /private (response|network) fixture/);
     assert.equal((result.output.match(/push called/g) || []).length, 1);
+    assert.match(result.output, new RegExp('PR API reads: ' + (1 + status.split(' ').length) + '\\b'));
   }
 });

@@ -152,7 +152,9 @@ jobs:
               fi
               # A failed read is never evidence of a closed PR. Retry
               # bounded transient HTTP or unclassified transport/response
-              # errors; a known non-retryable HTTP status fails immediately.
+              # errors. Do not retry rate limits with the short backoff:
+              # GitHub requires waiting for Retry-After/reset or >=1 minute.
+              # Fail closed on throttling and other non-retryable HTTP statuses.
               # Keep raw API and CLI error text out of public logs.
               status=unknown
               if [[ "$result" =~ \(HTTP\ ([0-9]{3})\)$ || "$result" =~ gh:\ HTTP\ ([0-9]{3})$ ]]; then
@@ -160,10 +162,11 @@ jobs:
               fi
               case "$status" in
                 403) detail="HTTP 403 (permission or rate limit)" ;;
+                429) detail="HTTP 429 (rate limit; retry later)" ;;
                 unknown) detail="transport or response error (HTTP status unavailable)" ;;
                 *) detail="HTTP $status" ;;
               esac
-              if [[ "$status" =~ ^(500|502|503|504|unknown)$ ]] && [ "$attempt" -lt 3 ]; then
+              if [[ "$status" =~ ^(408|500|502|503|504|unknown)$ ]] && [ "$attempt" -lt 3 ]; then
                 echo "::notice::Retrying PR status read after $detail." >&2
                 sleep "$attempt"
               else
