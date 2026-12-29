@@ -96,7 +96,7 @@ else
     echo "::warning::Actions event policies list returned an explicit integration-permission denial (HTTP 403). Full infrastructure read/apply remains unverified."
   elif [[ "$status" =~ ^[1-5][0-9][0-9]$ ]]; then
     # Only the validated numeric status is safe to expose.
-    if [ "$status" = 429 ] || [[ "$status" == 5?? ]] || { [ "$status" = 403 ] && [ "$rate_limited" = true ]; }; then
+    if [ "$status" = 408 ] || [ "$status" = 429 ] || [[ "$status" == 5?? ]] || { [ "$status" = 403 ] && [ "$rate_limited" = true ]; }; then
       fail "Actions event policies read failed (HTTP $status); retry after service recovery or rate-limit reset"
     elif [[ "$status" == 4?? ]]; then
       fail "Actions event policies read failed (HTTP $status); review endpoint availability, authentication and permission configuration"

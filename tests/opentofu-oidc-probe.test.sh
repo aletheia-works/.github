@@ -12,6 +12,30 @@ export GH_TOKEN=synthetic-probe-token GITHUB_TOKEN=synthetic-probe-token
 export FIXTURE_TRACE="$tmp/trace"
 grep -Fq 'permission-organization-custom-org-roles: read' .github/workflows/opentofu-oidc-probe.yml
 
+# Parse YAML with yq but compare using jq's literal string equality:
+# mikefarah yq's == treats the right operand as a wildcard pattern.
+verify_labeler() {
+  yq -o=json '.' "$1" | jq -e 'any(.["scope: ci"][].["changed-files"][].["any-glob-to-any-file"][]; . == ".github/scripts/**")' >/dev/null
+}
+if ! verify_labeler .github/labeler.yml; then
+  echo 'FAIL: scope: ci is missing the literal .github/scripts/** entry'
+  exit 1
+fi
+for narrowed in '.github/scripts/opentofu-oidc-probe.sh' '.github/scripts/*.sh' ''; do
+  # JSON is valid YAML; use an isolated fixture, not the real labeler file.
+  jq -n --arg glob "$narrowed" '{"scope: ci":[{"changed-files":[{"any-glob-to-any-file":[$glob]}]}]}' > "$tmp/labeler-narrowed.yml"
+  if verify_labeler "$tmp/labeler-narrowed.yml"; then
+    printf 'FAIL: accepted nonmatching labeler glob %s\n' "$narrowed"
+    exit 1
+  fi
+done
+printf '%s\n' 'scope: ci: [' > "$tmp/labeler-malformed.yml"
+if verify_labeler "$tmp/labeler-malformed.yml" 2>/dev/null; then
+  echo 'FAIL: accepted malformed labeler YAML'
+  exit 1
+fi
+echo 'PASS: literal labeler glob, narrowed and malformed fixtures'
+
 cat > "$tmp/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -64,6 +88,11 @@ JSON
       denied) printf '%s\n' 'HTTP/2.0 403 Forbidden' 'X-RateLimit-Remaining: 100' '' '{"message":"Resource not accessible by integration","private":"PRIVATE-FIXTURE"}'; exit 1 ;;
       exhausted) printf '%s\n' 'HTTP/2.0 403 Forbidden' 'X-RateLimit-Remaining: 0' '' '{"message":"Resource not accessible by integration"}'; exit 1 ;;
       rate_limited) printf '%s\n' 'HTTP/2.0 403 Forbidden' '' '{"message":"rate limit exceeded"}'; exit 1 ;;
+      secondary_stderr) printf '%s\n' 'HTTP/2.0 403 Forbidden' '' '{"message":"Resource not accessible by integration"}'; echo 'secondary rate limit PRIVATE-FIXTURE' >&2; exit 1 ;;
+      denied_stderr) printf '%s\n' 'HTTP/2.0 403 Forbidden'; echo 'Resource not accessible by integration PRIVATE-FIXTURE' >&2; exit 1 ;;
+      wrong_status_denial) printf '%s\n' 'HTTP/2.0 404 Not Found' '' '{"message":"Resource not accessible by integration"}'; exit 1 ;;
+      request_timeout) printf '%s\n' 'HTTP/2.0 408 Request Timeout'; exit 1 ;;
+      interrupted_response) printf '%s\n' 'HTTP/2.0 200 OK'; echo 'PRIVATE-FIXTURE connection interrupted' >&2; exit 1 ;;
       outage) printf '%s\n' 'HTTP/2.0 500 Server Error'; exit 1 ;;
       too_many) printf '%s\n' 'HTTP/2.0 429 Too Many Requests' 'Retry-After: 60'; exit 1 ;;
       forbidden) printf '%s\n' 'HTTP/2.0 403 Forbidden' '' '{"message":"Organization policy denial","private":"PRIVATE-FIXTURE"}'; exit 1 ;;
@@ -128,8 +157,12 @@ run_case() {
     grep -Fq 'tofu:plan' "$FIXTURE_TRACE"
     grep -Fq 'Full infrastructure permissions and apply remain unverified.' "$tmp/out"
     case "$fixture" in
-      repo_fields|no_bypass|denied)
-        [ "$(grep -Fc '::warning::' "$tmp/out")" = 1 ] ;;
+      repo_fields|no_bypass|denied|denied_stderr)
+        if [ "$(grep -Fc '::warning::' "$tmp/out")" != 1 ]; then
+          echo "FAIL fixture=$fixture expected exactly one warning"
+          cat "$tmp/out"
+          exit 1
+        fi ;;
       *)
         if grep -Eq '::warning::|::error::' "$tmp/out"; then
           echo "FAIL fixture=$fixture unexpectedly reported incomplete coverage"
@@ -150,6 +183,11 @@ run_case no_bypass 0 'Ruleset bypass actors are not exposed'
 run_case denied 0 'explicit integration-permission denial (HTTP 403)'
 run_case exhausted 1 'HTTP 403); retry after service recovery or rate-limit reset'
 run_case rate_limited 1 'HTTP 403); retry after service recovery or rate-limit reset'
+run_case secondary_stderr 1 'HTTP 403); retry after service recovery or rate-limit reset'
+run_case denied_stderr 0 'explicit integration-permission denial (HTTP 403)'
+run_case wrong_status_denial 1 'HTTP 404); review endpoint availability, authentication and permission configuration'
+run_case request_timeout 1 'HTTP 408); retry after service recovery or rate-limit reset'
+run_case interrupted_response 1 'HTTP 200); investigate the unexpected response'
 run_case outage 1 'HTTP 500); retry after service recovery or rate-limit reset'
 run_case too_many 1 'HTTP 429); retry after service recovery or rate-limit reset'
 run_case forbidden 1 'HTTP 403); review endpoint availability, authentication and permission configuration'
@@ -161,4 +199,4 @@ run_case no_billing 1 'cannot access all required organization settings'
 run_case init_error 1 'Probe provider initialization failed'
 run_case bad_plan 1 'did not produce the expected import-only plan'
 run_case state 1 'Unexpected state file in the probe'
-echo "All 21 OIDC probe regression cases passed."
+echo "All 26 OIDC probe regression cases passed."
