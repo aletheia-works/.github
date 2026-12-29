@@ -43,7 +43,10 @@ This does not use the production state key.
 The Actions event-policy list GET API documents organization
 Administration **write** even for reads. An explicit integration
 permission denial is an expected limit; network, rate-limit and other
-failures are inconclusive and fail the probe. The individual ruleset GET
+failures are inconclusive and fail the probe. The probe logs a validated
+HTTP status when available and distinguishes retryable service/rate-limit
+failures from other 4xx responses that require configuration review.
+The individual ruleset GET
 does not expose bypass actors without write access. Selected repository
 settings may also be unavailable in the response. These limits are reported
 separately; a completed probe does not prove full read or apply support.
@@ -66,4 +69,5 @@ pass. Keep the existing encrypted state and credentials unchanged.
 
 Run `bash tests/opentofu-oidc-probe.test.sh` with Bash and jq. The test
 workflow uses fake GitHub CLI and OpenTofu executables, not real credentials
-or state.
+or state. The test workflow also parses the path-label configuration
+with the runner's existing yq and verifies the CI script glob.

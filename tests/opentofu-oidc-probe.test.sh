@@ -17,6 +17,21 @@ cat > "$tmp/bin/gh" <<'EOF'
 set -euo pipefail
 [ "$1" = api ] && [ "$2" = --method ] && [ "$3" = GET ] || exit 99
 endpoint="$4"
+shift 4
+# Validate the real probe's CLI contract rather than blindly accepting
+# flags that may affect pagination, output selection, or HTTP status.
+case "$endpoint" in
+  installation/repositories)
+    [ "$#" = 3 ] && [ "$1" = --paginate ] && [ "$2" = --jq ] &&
+      [ "$3" = '.repositories[].full_name' ] || exit 98 ;;
+  orgs/aletheia-works/actions/permissions|orgs/aletheia-works/actions/permissions/workflow|'orgs/aletheia-works/teams?per_page=1'|orgs/aletheia-works/organization-roles)
+    [ "$#" = 1 ] && [ "$1" = --silent ] || exit 98 ;;
+  'repos/aletheia-works/.github/rulesets?includes_parents=false')
+    [ "$#" = 2 ] && [ "$1" = --paginate ] && [ "$2" = --slurp ] || exit 98 ;;
+  orgs/aletheia-works/actions/policies)
+    [ "$#" = 1 ] && [ "$1" = --include ] || exit 98 ;;
+  *) [ "$#" = 0 ] || exit 98 ;;
+esac
 printf '%s\n' "$endpoint" >> "$FIXTURE_TRACE"
 case "$endpoint" in
   installation/repositories)
@@ -50,6 +65,11 @@ JSON
       exhausted) printf '%s\n' 'HTTP/2.0 403 Forbidden' 'X-RateLimit-Remaining: 0' '' '{"message":"Resource not accessible by integration"}'; exit 1 ;;
       rate_limited) printf '%s\n' 'HTTP/2.0 403 Forbidden' '' '{"message":"rate limit exceeded"}'; exit 1 ;;
       outage) printf '%s\n' 'HTTP/2.0 500 Server Error'; exit 1 ;;
+      too_many) printf '%s\n' 'HTTP/2.0 429 Too Many Requests' 'Retry-After: 60'; exit 1 ;;
+      forbidden) printf '%s\n' 'HTTP/2.0 403 Forbidden' '' '{"message":"Organization policy denial","private":"PRIVATE-FIXTURE"}'; exit 1 ;;
+      missing) printf '%s\n' 'HTTP/2.0 404 Not Found'; exit 1 ;;
+      unauthorized) printf '%s\n' 'HTTP/2.0 401 Unauthorized'; exit 1 ;;
+      bad_status) printf '%s\n' 'HTTP/2.0 PRIVATE-FIXTURE Unexpected'; exit 1 ;;
       timeout) echo 'PRIVATE-FIXTURE timeout' >&2; exit 1 ;;
       *) printf '%s\n' 'HTTP/2.0 200 OK' '' '[]' ;;
     esac ;;
@@ -107,6 +127,15 @@ run_case() {
   if [ "$expected_status" = 0 ]; then
     grep -Fq 'tofu:plan' "$FIXTURE_TRACE"
     grep -Fq 'Full infrastructure permissions and apply remain unverified.' "$tmp/out"
+    case "$fixture" in
+      repo_fields|no_bypass|denied)
+        [ "$(grep -Fc '::warning::' "$tmp/out")" = 1 ] ;;
+      *)
+        if grep -Eq '::warning::|::error::' "$tmp/out"; then
+          echo "FAIL fixture=$fixture unexpectedly reported incomplete coverage"
+          exit 1
+        fi ;;
+    esac
   fi
   echo "PASS: fixture $fixture"
 }
@@ -119,12 +148,17 @@ run_case repo_fields 0 'repository configuration read coverage is incomplete'
 run_case ruleset_fields 1 'Managed main ruleset response has unexpected fields'
 run_case no_bypass 0 'Ruleset bypass actors are not exposed'
 run_case denied 0 'explicit integration-permission denial (HTTP 403)'
-run_case exhausted 1 'failed without a confirmed permission denial'
-run_case rate_limited 1 'failed without a confirmed permission denial'
-run_case outage 1 'failed without a confirmed permission denial'
-run_case timeout 1 'failed without a confirmed permission denial'
+run_case exhausted 1 'HTTP 403); retry after service recovery or rate-limit reset'
+run_case rate_limited 1 'HTTP 403); retry after service recovery or rate-limit reset'
+run_case outage 1 'HTTP 500); retry after service recovery or rate-limit reset'
+run_case too_many 1 'HTTP 429); retry after service recovery or rate-limit reset'
+run_case forbidden 1 'HTTP 403); review endpoint availability, authentication and permission configuration'
+run_case missing 1 'HTTP 404); review endpoint availability, authentication and permission configuration'
+run_case unauthorized 1 'HTTP 401); review endpoint availability, authentication and permission configuration'
+run_case bad_status 1 'failed without a reliable HTTP status; check connectivity before retrying'
+run_case timeout 1 'failed without a reliable HTTP status; check connectivity before retrying'
 run_case no_billing 1 'cannot access all required organization settings'
 run_case init_error 1 'Probe provider initialization failed'
 run_case bad_plan 1 'did not produce the expected import-only plan'
 run_case state 1 'Unexpected state file in the probe'
-echo "All 16 OIDC probe regression cases passed."
+echo "All 21 OIDC probe regression cases passed."

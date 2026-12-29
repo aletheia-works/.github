@@ -85,12 +85,26 @@ if gh api --method GET orgs/aletheia-works/actions/policies --include \
   echo "PASS: Actions event policies list read"
 else
   status="$(awk '/^HTTP\// {print $2; exit}' "$tmp/policies.response")"
+  rate_limited=false
+  if grep -Eiq '^(retry-after:|x-ratelimit-remaining: *0[[:space:]]*$)' "$tmp/policies.response" ||
+    grep -Eiq 'rate limit exceeded|secondary rate limit' "$tmp/policies.response" "$tmp/policies.error"; then
+    rate_limited=true
+  fi
   if [ "$status" = 403 ] &&
     grep -Fiq 'Resource not accessible by integration' "$tmp/policies.response" "$tmp/policies.error" &&
-    ! grep -Eiq '^(retry-after:|x-ratelimit-remaining: *0[[:space:]]*$)' "$tmp/policies.response"; then
+    [ "$rate_limited" = false ]; then
     echo "::warning::Actions event policies list returned an explicit integration-permission denial (HTTP 403). Full infrastructure read/apply remains unverified."
+  elif [[ "$status" =~ ^[1-5][0-9][0-9]$ ]]; then
+    # Only the validated numeric status is safe to expose.
+    if [ "$status" = 429 ] || [[ "$status" == 5?? ]] || { [ "$status" = 403 ] && [ "$rate_limited" = true ]; }; then
+      fail "Actions event policies read failed (HTTP $status); retry after service recovery or rate-limit reset"
+    elif [[ "$status" == 4?? ]]; then
+      fail "Actions event policies read failed (HTTP $status); review endpoint availability, authentication and permission configuration"
+    else
+      fail "Actions event policies read failed (HTTP $status); investigate the unexpected response"
+    fi
   else
-    fail 'Actions event policies read failed without a confirmed permission denial; retry the probe'
+    fail 'Actions event policies read failed without a reliable HTTP status; check connectivity before retrying'
   fi
 fi
 
