@@ -65,18 +65,29 @@ class GateTest(unittest.TestCase):
         self.assertEqual("mode=quota\n", self.output.read_text())
         self.assertIn("Claude review skipped", self.summary.read_text())
         self.assertIn("::warning::", run.stdout)
+        for label in ("Time", "Turns of the lead", "Tokens in", "Cost at API prices", "Denied tool calls"):
+            self.assertIn(label, run.stdout)
+            self.assertIn(label, self.summary.read_text())
         self.assertNotIn("claude-review head=", run.stdout + self.summary.read_text())
 
     def assert_failure(self, messages, **env):
         run = self.classify(messages, **env)
         self.assertNotEqual(0, run.returncode, run.stdout)
         self.assertFalse(self.output.exists())
+        summary = self.summary.read_text() if self.summary.exists() else ""
+        self.assertNotIn("Claude review skipped", run.stdout + run.stderr + summary)
+        self.assertNotIn("Traceback", run.stderr)
 
     def test_completed_review(self):
         run = self.classify([result()], conclusion="success")
         self.assertEqual(0, run.returncode, run.stderr)
         self.assertEqual("mode=review\n", self.output.read_text())
         self.assertFalse(self.summary.exists())
+
+    def test_missing_action_conclusion_stays_uncompleted(self):
+        run = self.classify([result()], conclusion="")
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual("mode=review_failed\n", self.output.read_text())
 
     def test_terminal_http_429(self):
         self.assert_quota([error(429)])
@@ -183,10 +194,22 @@ class GateTest(unittest.TestCase):
                                    total_cost_usd=1.25, permission_denials=[{"secret": "private denial"}],
                                    result="private error text")])
         self.assertNotEqual(0, run.returncode)
-        merged = run.stdout + run.stderr + self.summary.read_text()
+        summary = self.summary.read_text()
         for value in ("2.0 min", "1,234", "456", "$1.25", "Denied tool calls"):
-            self.assertIn(value, merged)
-        self.assertNotIn("private ", merged)
+            self.assertIn(value, run.stdout)
+            self.assertIn(value, summary)
+        self.assertNotIn("private ", run.stdout + run.stderr + summary)
+
+    def test_invalid_usage_values_are_not_logged(self):
+        run = self.classify([error(429, num_turns="private turn count",
+                                   duration_ms="private duration",
+                                   modelUsage={"private name": {"inputTokens": "private tokens"}},
+                                   total_cost_usd="private cost")])
+        self.assertEqual("mode=quota\n", self.output.read_text())
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertIn("Turns of the lead: 0", run.stdout)
+        self.assertIn("| Turns of the lead | 0 |", self.summary.read_text())
+        self.assertNotIn("private ", run.stdout + run.stderr + self.summary.read_text())
 
     def test_action_reports_success_but_result_failed(self):
         self.assert_failure([error(429)], conclusion="success")
@@ -194,9 +217,10 @@ class GateTest(unittest.TestCase):
     def test_missing_structured_review(self):
         self.assert_failure([{**result(), "structured_output": None}], conclusion="success")
 
-    def post(self, complete, returncode, mode="review"):
+    def post(self, complete, returncode, mode="review", findings=()):
         review = result()
         review["structured_output"]["complete"] = complete
+        review["structured_output"]["findings"] = list(findings)
         self.execution.write_text(json.dumps([review]), encoding="utf-8")
         (self.root / "review-input").mkdir()
         (self.root / "review-input/pr.diff").write_text("", encoding="utf-8")
@@ -211,13 +235,16 @@ subprocess.run = fake_gh
 """
         run = self.run_step(setup + script("Post the review"),
                             SCOPE="full", NUMBER="1", HEAD="a" * 40, LAST="", MODE=mode,
-                            GITHUB_REPOSITORY="example/example")
+                            GITHUB_REPOSITORY="example/example", GITHUB_SERVER_URL="https://github.com",
+                            GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="2")
         return run, json.loads((self.root / "posted.json").read_text())
 
     def test_successful_post_marks_reviewed(self):
         run, posted = self.post(True, 0)
         self.assertEqual(0, run.returncode, run.stderr)
-        self.assertIn("<!-- claude-review head=" + "a" * 40 + " -->", posted["body"])
+        self.assertTrue(posted["body"].endswith("<!-- claude-review head=" + "a" * 40 + " -->"))
+        self.assertIn("No new defect was reported by this attempt", posted["body"])
+        self.assertIn("Earlier findings are not cleared", posted["body"])
 
     def test_failed_post_is_hard_failure(self):
         run, _ = self.post(True, 1)
@@ -229,20 +256,27 @@ subprocess.run = fake_gh
         self.assertNotEqual(0, run.returncode)
         self.assertIn("This review is not complete", posted["body"])
         self.assertNotIn("claude-review head=", posted["body"])
-        self.assertIn("<!-- claude-review incomplete head=" + "a" * 40 + " -->", posted["body"])
+        self.assertTrue(posted["body"].endswith("<!-- claude-review incomplete head=" + "a" * 40 + " -->"))
+        self.assertIn("This is not a completed review.", posted["body"])
 
     def test_action_failure_posts_findings_but_stays_red(self):
-        run, posted = self.post(True, 0, "review_failed")
+        finding = dict(path="example.py", line=1, title="Example finding", body="Synthetic finding",
+                       verdict="confirmed", protection="none")
+        run, posted = self.post(True, 0, "review_failed", findings=[finding])
         self.assertNotEqual(0, run.returncode)
         self.assertIn("action failed", posted["body"])
-        self.assertIn("<!-- claude-review incomplete head=", posted["body"])
+        self.assertIn("Synthetic finding", posted["body"])
+        self.assertTrue(posted["body"].endswith("<!-- claude-review incomplete head=" + "a" * 40 + " -->"))
         self.assertNotIn("claude-review head=", posted["body"])
 
     def test_quota_posts_fixed_notice_without_marker(self):
         run, posted = self.post(False, 0, "quota")
         self.assertEqual(0, run.returncode, run.stderr)
         self.assertEqual("a" * 40, posted["commit_id"])
-        self.assertIn("This commit was not reviewed", posted["body"])
+        self.assertIn("This attempt did not complete a review", posted["body"])
+        self.assertIn("https://github.com/example/example/actions/runs/123/attempts/2", posted["body"])
+        self.assertIn("Earlier findings still apply", posted["body"])
+        self.assertNotIn("This commit was not reviewed", posted["body"])
         self.assertEqual([], posted["comments"])
         self.assertNotIn("<!-- claude-review", posted["body"])
 
@@ -265,7 +299,7 @@ subprocess.run = fake_gh
                     {"user": {"login": "github-actions[bot]"},
                      "body": "Usage limit skipped"},
                     {"user": {"login": "someone"},
-                     "body": f"<!-- claude-review head={incomplete} -->"}]]
+                     "body": f"Untrusted review\n<!-- claude-review head={incomplete} -->"}]]
         import shutil
         if not shutil.which("jq"):
             self.skipTest("jq unavailable on this system")
@@ -273,6 +307,13 @@ subprocess.run = fake_gh
                                    text=True, capture_output=True, check=True).stdout
         self.assertEqual(2, len(json.loads(collected)))
         self.assertIn("Important minor point", collected)
+        self.assertNotIn("Untrusted review", collected)
+        # The exact filter is bounded by the adjacent shell command.
+        previous_filter = source.split("jq -r '.[] | split(", 1)[1].split("' \"$RUNNER_TEMP/reviews.json\" >> review-input/previous.md", 1)[0]
+        previous_text = subprocess.run(["jq", "-r", ".[] | split(" + previous_filter], input=collected,
+                                       text=True, capture_output=True, check=True).stdout
+        self.assertIn("Important minor point", previous_text)
+        self.assertNotIn("Untrusted review", previous_text)
         last_head = subprocess.run(["jq", "-r", last], input=collected,
                                    text=True, capture_output=True, check=True).stdout.strip()
         self.assertEqual(earlier, last_head)

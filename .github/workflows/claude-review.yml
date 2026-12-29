@@ -271,7 +271,7 @@ jobs:
               what a review kept back it has only the number. It is empty the first
               time.
             - `review-input/since-last-review.diff` exists only when an earlier version
-              was reviewed. It is what changed since then in the pull request's files,
+              was completely reviewed. It is what changed since then in the pull request's files,
               after a rebase with the base branch's own changes to them. Those alone
               are in `review-input/base-changes.diff`, which is often empty and has a
               file that the pull request renames under its old name.
@@ -327,7 +327,7 @@ jobs:
                 did not get it?
 
             For viewpoint 7, make that list yourself and give it to its reviewer: at
-            most five things that the author changed since the last review, those with
+            most five things that the author changed since the last complete review, those with
             the most users first. A change that the author took back counts. Leave out
             what only came in from the base branch, as `base-changes.diff` shows it. If
             there are more than five, name in `summary` those left out.
@@ -478,7 +478,7 @@ jobs:
                   sys.exit("Claude review failed for a reason other than a confirmed usage limit")
               print("::warning::Claude usage or rate limit reached; review not completed.")
               with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-                  summary.write("\n### Claude review skipped\n\nClaude usage or rate limit reached. No findings were reviewed.\n")
+                  summary.write("\n### Claude review skipped\n\nClaude usage or rate limit reached. This attempt did not complete a review.\n")
               mode = "quota"
           else:
               failed_usage()
@@ -509,11 +509,15 @@ jobs:
                   input=json.dumps(review), text=True).returncode
 
           if mode == "quota":
-              # Fixed, PR-visible notice, no findings or reviewed-head marker.
-              # A failed notice post is itself a real workflow failure.
+              # A historical notice about this attempt, not a claim about other
+              # reviews of the head. The run link distinguishes separate attempts.
+              # No reviewed-head marker; a failed notice post stays red.
+              run_url = f"{env['GITHUB_SERVER_URL']}/{env['GITHUB_REPOSITORY']}/actions/runs/{env['GITHUB_RUN_ID']}/attempts/{env['GITHUB_RUN_ATTEMPT']}"
               if submit({"commit_id": env["HEAD"], "event": "COMMENT", "body":
-                         "### Claude review skipped\n\nClaude usage or rate limit reached. "
-                         "This commit was not reviewed. Re-run the workflow when usage is available.",
+                         "### Claude review skipped\n\nClaude usage or rate limit reached in "
+                         f"[this review attempt]({run_url}) for {env['HEAD']}. "
+                         "This attempt did not complete a review. Earlier findings still apply "
+                         "until addressed; re-run when usage is available if another review is needed.",
                          "comments": []}):
                   sys.exit("GitHub did not take the usage-limit notice")
               sys.exit(0)
@@ -610,7 +614,7 @@ jobs:
               if not out["complete"]:
                   body += "\nThis review is not complete: a part was not read or not checked.\n"
               if mode == "review_failed":
-                  body += "\nThe action failed after providing these findings. This head is not marked reviewed.\n"
+                  body += "\nThe action failed after returning a result. This head is not marked reviewed.\n"
               if gaps:
                   body += (
                       f"\nKept back: {gaps} possible gap{'s' * (gaps != 1)} in protections that the base branch has as well, or may have. "
@@ -619,7 +623,9 @@ jobs:
                       + (f"what changed since {env['LAST']}" if env["SCOPE"] == "update" else "the whole pull request")
                       + " on your own machine, and do not write about them in public before the fix.\n")
               elif not kept:
-                  body += "\nNo new defect found.\n" if hidden else "\nNo defect found.\n"
+                  body += "\nNo new defect was reported by this attempt. Earlier findings are not cleared.\n"
+                  if not complete:
+                      body += "This is not a completed review.\n"
               for f in rest:
                   body += f"\n---\n\n`{f['path']}:{f['line']}` {text_of(f)}\n"
               if minor:
