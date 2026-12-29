@@ -135,9 +135,10 @@ jobs:
             echo "No formatting changes to commit."
             exit 0
           fi
+          : "${PR_HEAD_REF:?}" "${PR_HEAD_SHA:?}" "${PR_HEAD_REPO:?}" "${PR_NUMBER:?}"
           export PR_PUSHED_SHA=""
           current_pr() {
-            local result attempt status
+            local result attempt status detail
             for attempt in 1 2 3; do
               if result="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq \
                 'if .head.repo.full_name != env.PR_HEAD_REPO then "stale"
@@ -149,17 +150,24 @@ jobs:
                   *) echo "::error::Unexpected PR status from GitHub API." >&2; return 1 ;;
                 esac
               fi
-              # Retry only transient server errors; never interpret an API
-              # error as a closed PR or retry an actual push.
+              # A failed read is never evidence of a closed PR. Retry
+              # bounded transient HTTP or unclassified transport/response
+              # errors; a known non-retryable HTTP status fails immediately.
+              # Keep raw API and CLI error text out of public logs.
               status=unknown
               if [[ "$result" =~ \(HTTP\ ([0-9]{3})\)$ || "$result" =~ gh:\ HTTP\ ([0-9]{3})$ ]]; then
                 status="${BASH_REMATCH[1]}"
               fi
-              if [[ "$status" =~ ^(500|502|503|504)$ ]] && [ "$attempt" -lt 3 ]; then
-                echo "::notice::Retrying PR status read after HTTP $status." >&2
+              case "$status" in
+                403) detail="HTTP 403 (permission or rate limit)" ;;
+                unknown) detail="transport or response error (HTTP status unavailable)" ;;
+                *) detail="HTTP $status" ;;
+              esac
+              if [[ "$status" =~ ^(500|502|503|504|unknown)$ ]] && [ "$attempt" -lt 3 ]; then
+                echo "::notice::Retrying PR status read after $detail." >&2
                 sleep "$attempt"
               else
-                echo "::error::Cannot verify the current PR (HTTP status: $status)." >&2
+                echo "::error::Cannot verify the current PR ($detail)." >&2
                 return 1
               fi
             done
@@ -189,7 +197,7 @@ jobs:
             exit 0
           fi
           if [ "$current" = stale ]; then
-            echo "::notice::Skipping autofix: the PR was closed or its head or repository changed during push."
+            echo "::notice::The PR was closed or changed during push; whether the autofix commit was accepted could not be verified. No retry."
             exit 0
           fi
           echo "::error::Autofix push failed for the current open PR."
