@@ -56,6 +56,28 @@ async function run(yaml, step, env, actions, issues = {}) {
   return outputs;
 }
 
+test('seed rejects mismatched local module state targets but preserves reusable caller inputs', async () => {
+  const step = 'Validate local state target';
+  const local = { repo: { owner: 'aletheia-works', repo: '.github' } };
+  const check = (env, ctx = local) => stepScript(seed, step)({}, ctx, {}, { env });
+  const org = { MODULE_DIR: 'infra/github-org', STATE_ARTIFACT_NAME: 'terraform-state', STATE_RUN_ID_VARIABLE: 'LATEST_APPLY_RUN_ID' };
+  const dotgithub = { MODULE_DIR: 'infra/dotgithub', STATE_ARTIFACT_NAME: 'terraform-state-dotgithub', STATE_RUN_ID_VARIABLE: 'LATEST_APPLY_RUN_ID_DOTGITHUB' };
+  await check(org);
+  await check(dotgithub);
+  for (const env of [
+    { ...org, MODULE_DIR: dotgithub.MODULE_DIR },
+    { ...dotgithub, STATE_ARTIFACT_NAME: org.STATE_ARTIFACT_NAME },
+    { ...dotgithub, STATE_RUN_ID_VARIABLE: org.STATE_RUN_ID_VARIABLE },
+    { ...dotgithub, MODULE_DIR: 'infra/unknown' },
+  ]) await assert.rejects(() => check(env), /must match the module README/);
+  await check({ MODULE_DIR: 'infra/github', STATE_ARTIFACT_NAME: 'custom-state', STATE_RUN_ID_VARIABLE: 'CUSTOM_POINTER' }, context);
+  assert.ok(seed.indexOf('      - name: Validate local state target') < seed.indexOf('      - name: Guard unresolved apply'));
+  const block = stepBlock(seed, step);
+  assert.match(block, /MODULE_DIR: \$\{\{ inputs\.working_directory \}\}/);
+  assert.match(block, /STATE_ARTIFACT_NAME: \$\{\{ inputs\.state_artifact_name \}\}/);
+  assert.match(block, /STATE_RUN_ID_VARIABLE: \$\{\{ inputs\.state_run_id_variable \}\}/);
+});
+
 const source = 'Resolve recorded state';
 const expectSource = async (env, api, expected) =>
   assert.deepEqual(await run(seed, source, env, api), expected);
@@ -168,8 +190,9 @@ test('backup renews the recorded state without changing the pending marker', asy
   assert.deepEqual(await run(backup, resolve, {}, { getRepoVariable: pointer(get('333')) }), { run_id: '333' });
   await assert.rejects(() => run(backup, resolve, {}, { getRepoVariable: pointer(get('222')) }), /already recorded/);
   await assert.rejects(() => run(backup, resolve, {}, { getRepoVariable: pointer(get('bad')) }), /valid run ID/);
-  await assert.rejects(() => run(backup, resolve, {}, { getRepoVariable: pointer(failApi(404)), listRepoVariables: ok }), /TEST_STATE is unset.*Reconcile any pending apply first/);
-  await assert.rejects(() => run(backup, resolve, {}, { getRepoVariable: pointer(failApi(404)), listRepoVariables: failApi(403) }), /403/);
+  await assert.rejects(() => run(backup, resolve, { QUEUED_RUN_ID: '' }, { getRepoVariable: pointer(failApi(404)), listRepoVariables: ok }), /TEST_STATE is unset.*Reconcile any pending apply first/);
+  await assert.rejects(() => run(backup, resolve, {}, { getRepoVariable: pointer(failApi(404)), listRepoVariables: ok }), /not a readable repository variable/);
+  await assert.rejects(() => run(backup, resolve, { QUEUED_RUN_ID: '' }, { getRepoVariable: pointer(failApi(404)), listRepoVariables: failApi(403) }), /403/);
   await assert.rejects(() => run(backup, resolve, {}, { getRepoVariable: pointer(failApi(500)) }), /500/);
   let updates = [];
   const publish = 'Point the run-id variable at this run';
@@ -197,7 +220,7 @@ test('backup recovery advice does not recommend empty-state seed while an apply 
     assert.ifError(result.error);
     assert.equal(result.status, 1);
     if (pending) {
-      assert.match(result.stdout, /Reconcile the marker first/);
+      assert.match(result.stdout, /test-artifact artifact for run 111.*Retry if transient.*Reconcile the marker first/);
       assert.doesNotMatch(result.stdout, /start_from_empty_state=true/);
     } else {
       assert.match(result.stdout, /Retry if transient.*If confirmed lost.*start_from_empty_state=true/);
@@ -259,6 +282,16 @@ test('failure alert distinguishes blocked apply and early cancellation', async (
     assert.doesNotMatch(body, /owner must inspect run .*reconcile state before clearing/);
   }
 });
+test('failure alert distinguishes uncertain marker clearance from confirmed marker persistence', async () => {
+  const issues = [];
+  const api = { listForRepo: async () => ({ data: [] }), create: async item => issues.push(item) };
+  for (const outcome of ['failure', 'cancelled']) {
+    await run(apply, 'Notify on failure', { WORKING_DIRECTORY: 'infra/test', PENDING_VARIABLE: 'TEST_STATE', APPLY_OUTCOME: 'success', MARK_PENDING: 'success', CLEAR_PENDING: outcome }, {}, api);
+    assert.match(issues.at(-1).body, /marker clearance attempt did not complete.*verify the recorded pointer.*still exists.*if absent, verify the published artifact/);
+    assert.doesNotMatch(issues.at(-1).body, /must inspect run .*reconcile state before clearing/);
+  }
+});
+
 test('workflow ordering and state-publication gates fail closed', () => {
   assert.equal((seed.match(/      expected_recovery_source:/g) || []).length, 2);
   assert.match(seed, /if: steps\.source\.outputs\.download_run_id != ''/);
@@ -270,6 +303,8 @@ test('workflow ordering and state-publication gates fail closed', () => {
   assert.ok(apply.indexOf('      - name: Mark apply pending') < apply.indexOf('      - name: Tofu Apply'));
   assert.match(stepBlock(apply, 'Clear reconciled apply marker'), /^        if: always\(\) && steps\.apply\.outcome == 'success' && steps\.publish_pointer\.outcome == 'success'$/m);
   assert.match(stepBlock(apply, 'Auto-close resolved failure issue'), /^        if: always\(\) && steps\.apply\.outcome == 'success' && steps\.publish_pointer\.outcome == 'success' && steps\.clear_pending\.outcome == 'success'$/m);
+  assert.match(stepBlock(backup, 'Warn about unresolved apply'), /^        id: pending_guard$/m);
+  assert.match(stepBlock(backup, 'Resolve the run holding the state'), /QUEUED_RUN_ID: \$\{\{ vars\[inputs\.state_run_id_variable\] \}\}/);
   const lost = stepBlock(backup, 'Report the missing artifact and stop');
   assert.match(lost, /PENDING_APPLY: \$\{\{ steps\.pending_guard\.outputs\.pending \}\}/);
   assert.match(lost, /if \[ "\$PENDING_APPLY" = true \]; then[\s\S]*?Reconcile the marker first[\s\S]*?exit 1\n +fi/);

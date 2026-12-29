@@ -227,7 +227,7 @@ jobs:
           ARTIFACT: ${{ inputs.state_artifact_name }}
           MODULE_DIR: ${{ inputs.working_directory }}
         run: |
-          echo "::error::${VARIABLE} points at run ${RUN_ID}, but its ${ARTIFACT} artifact could not be downloaded. Refusing to continue with an empty state. Retry if transient. If confirmed lost, rebuild ${MODULE_DIR} in a new Seed Terraform State run with start_from_empty_state=true and expected_recovery_source equal to the current repository variable; disable both after the first import. Import every remaining resource in a fresh run."
+          echo "::error::${VARIABLE} points at run ${RUN_ID}, but its ${ARTIFACT} artifact could not be downloaded. Refusing to continue with an empty state. Retry if transient. If confirmed lost, disable and drain the module apply and backup callers before recovery imports; follow the module README, then rebuild ${MODULE_DIR} in a new Seed Terraform State run with start_from_empty_state=true and expected_recovery_source equal to the current repository variable; disable both after the first import. Import every remaining resource in a fresh run."
           exit 1
 
       - name: Tofu Init
@@ -420,9 +420,13 @@ jobs:
               process.env.APPLY_OUTCOME === 'success' ? 'Apply completed, but state publication or marker clearing did not finish.' :
               process.env.APPLY_OUTCOME === 'skipped' ? 'Apply did not start.' : 'Apply failed or was interrupted.';
             const markerUnconfirmed = !blocked && ['failure', 'cancelled'].includes(process.env.MARK_PENDING);
+            const clearanceUnconfirmed = !blocked && ['failure', 'cancelled'].includes(process.env.CLEAR_PENDING);
             const recovery = !unresolved ? [] : markerUnconfirmed ? [
               '',
               `The attempt to create repository variable \`${process.env.PENDING_VARIABLE}_PENDING_APPLY\` did not complete; apply did not start. Inspect run ${pendingRun}, including token permissions or API errors, and verify whether the marker exists. If it exists, reconcile it as described in the Interrupted apply section of the module README. Never clear an unverified marker.`,
+            ] : clearanceUnconfirmed ? [
+              '',
+              `The marker clearance attempt did not complete. Inspect run ${pendingRun} and verify the recorded pointer and whether repository variable \`${process.env.PENDING_VARIABLE}_PENDING_APPLY\` still exists. If it exists, reconcile it as described in the Interrupted apply section of the module README; if absent, verify the published artifact and pointer before retrying. Never recreate or clear an unverified marker.`,
             ] : ['', `An owner must inspect run ${pendingRun} and reconcile state before clearing repository variable \`${process.env.PENDING_VARIABLE}_PENDING_APPLY\`. Follow the Interrupted apply section in the module README.`];
             const runUrl = `https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
             const labels = JSON.parse(process.env.FAILURE_ISSUE_LABELS || '[]');

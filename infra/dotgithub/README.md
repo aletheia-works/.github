@@ -42,7 +42,7 @@ callers of the reusable workflows in `.github/workflows/`.
 | `.github/workflows/dotgithub-terraform-apply.yml` | Thin caller — `tofu apply` on push to `main` |
 | `.github/workflows/dotgithub-terraform-autofix.yml` | Thin caller — `tofu fmt -recursive` and pushes fixes back to the PR branch, for a PR from this repo or by someone with write access to it |
 | `.github/workflows/dotgithub-terraform-state-backup.yml` | Thin caller — weekly and post-apply renewal of this module's recorded encrypted state artifact |
-| `.github/workflows/seed-state.yml` | `workflow_dispatch` — one-off state bootstrap / recovery via `tofu import` (target this module by passing `working_directory=infra/dotgithub`) |
+| `.github/workflows/seed-state.yml` | `workflow_dispatch` — one-off state bootstrap / recovery via `tofu import` (target this module by passing all three module inputs from the bootstrap example) |
 
 State is shipped as the `terraform-state-dotgithub` artifact and the
 latest run id is tracked in the `LATEST_APPLY_RUN_ID_DOTGITHUB` repo
@@ -68,6 +68,10 @@ and commit the lock alongside the constraint. Do not run local plan or
 apply; check the current commit's Plan job before merging.
 
 ### First-time bootstrap (import existing repo)
+
+Before the first import, disable and drain the module's apply and
+backup callers using the [recovery procedure](#interrupted-apply) below.
+Keep them disabled until all imports and verification are complete.
 
 The `.github` repository pre-existed this module, so
 `github_repository.this` and `github_repository_ruleset.main` have to
@@ -95,14 +99,16 @@ gh workflow run seed-state.yml --repo aletheia-works/.github \
 Each run uploads the updated state artifact and points
 `LATEST_APPLY_RUN_ID_DOTGITHUB` at it, so the next
 `dotgithub-terraform-apply` run picks up where the previous import
-left off.
+left off. Before re-enabling the callers, follow the verification and
+backup steps below.
 
 ### Recovery (apply failed mid-run, state out of sync)
 
 When an apply errors out part-way, some resources may exist live but
 be absent from the saved state. Reconcile the pending marker as described
 below before dispatching `seed-state.yml` for the missing resources.
-Verify all imports before starting a fresh apply workflow run.
+Use the module inputs from the bootstrap examples above for each
+import. Verify all imports before re-enabling apply.
 
 ## State management
 
@@ -118,9 +124,13 @@ two runs at once. Plan only reads the state and runs
 in its own per-PR group. Once the run-id variable is set, plan, apply
 and seed-state fail if its artifact cannot be downloaded instead of
 carrying on with an empty state (see `infra/github-org/README.md`).
-For confirmed state loss, set both recovery inputs as documented there,
-using this module's `LATEST_APPLY_RUN_ID_DOTGITHUB` value. Disable both
-after the first import.
+For confirmed state loss, disable and drain the apply and backup
+callers before the first recovery import. Use all three module inputs
+from the bootstrap examples plus both recovery inputs as documented
+there, using this module's `LATEST_APPLY_RUN_ID_DOTGITHUB` value.
+After the first import, disable both recovery inputs and import each
+remaining live resource in a fresh run. Verify all imports and follow
+the verification and backup steps below before re-enabling apply.
 
 ### Interrupted apply
 
@@ -134,8 +144,10 @@ the recorded pointer. Seed, apply and plan refuse to proceed while the
 marker exists. Backup can continue renewing the recorded artifact without
 clearing the marker, but does not renew the interrupted run's partial
 artifact. That artifact expires after at most 90 days; reconcile before
-its expiry, or preserve an encrypted copy in owner-approved restricted
-storage with the key managed separately.
+its expiry. Preserving an encrypted copy in owner-approved restricted
+storage with the key managed separately may aid recovery, but the current
+workflows cannot restore that copy after the original artifact expires;
+using it requires a separately reviewed restore in GitHub Actions.
 
 Before editing either repository variable, an owner must disable both
 `dotgithub-terraform-apply.yml` and `dotgithub-terraform-state-backup.yml` in the Actions
@@ -151,7 +163,9 @@ encrypted artifact is usable, verify its provenance and contents privately
 before moving the pointer to that artifact. If the apply never mutated
 resources, verify that the recorded pointer (or its absence before initial
 bootstrap) is still correct. Otherwise reconcile missing state entries
-by importing live resources with the seed workflow. Seed imports only
+by importing live resources with the seed workflow (use
+`working_directory=infra/dotgithub`, `state_artifact_name=terraform-state-dotgithub`,
+and `state_run_id_variable=LATEST_APPLY_RUN_ID_DOTGITHUB`). Seed imports only
 addresses not already managed; if a resource was recreated under a new ID
 at an address already in state, stop and arrange an explicitly reviewed
 state migration in GitHub Actions before importing. Seed cannot remove or
@@ -172,9 +186,16 @@ Do not merge this verification PR. The regular plan workflow publishes
 its output in the public PR and Actions logs; if confidential plan output
 is needed, stop and arrange a separately reviewed private recovery route
 rather than expose it. Do not run a local plan or apply. If the result is
-unexpected or stale, stop and investigate. Otherwise close the temporary
-PR, re-enable the backup and apply callers, and dispatch a fresh apply
-only if appropriate. Preserve all available artifacts; recover the
+unexpected, stale, or the plan workflow cannot start, stop and
+investigate. If the organization Actions event policy allowing
+`pull_request_target` is missing, an owner must restore the intended
+policy and reconcile its state (see the policy-import example in
+[`infra/github-org/main.tf`](../github-org/main.tf)) before retrying; do not bypass plan verification.
+Otherwise close the temporary PR. Re-enable the backup caller, dispatch
+a fresh backup and verify it successfully renewed the correct recorded
+artifact before re-enabling apply. If renewal fails, keep apply disabled
+until the recorded state is established and renewed. Dispatch a fresh
+apply only if appropriate. Preserve all available artifacts; recover the
 passphrase or use a reviewed migration rather than discarding state
 because its key is unavailable.
 
@@ -183,7 +204,7 @@ variables in addition to the provider's API permissions. It does not write state
 
 ## File layout
 
-```
+```text
 infra/dotgithub/
 ├── versions.tf                 # OpenTofu and provider versions
 ├── providers.tf                # GitHub provider config

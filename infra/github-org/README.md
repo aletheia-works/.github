@@ -95,6 +95,10 @@ posts the diff as a PR comment; merging to `main` triggers
 
 ### First-time bootstrap (import existing org)
 
+Before the first import, disable and drain the module's apply and
+backup callers using the [recovery procedure](#interrupted-apply) below.
+Keep them disabled until all imports and verification are complete.
+
 When the live org pre-existed this module, each org-scoped resource has
 to be imported into state once before the first apply. Run
 `seed-state.yml` once per resource:
@@ -119,18 +123,23 @@ gh workflow run seed-state.yml --repo aletheia-works/.github \
 
 The `security-managers` and `maintainers` teams, their memberships, role
 binding and repository access were created from scratch by this module,
-so they do not need to be imported.
+so they do not need to be imported on a bootstrap where they do not yet
+exist. For a lost-state rebuild, import every existing managed resource,
+including those teams, memberships, roles, repository grants and Actions
+policies.
 
 Each run uploads the updated state artifact and points
 `LATEST_APPLY_RUN_ID` at it, so the next `org-terraform-apply` run
-picks up where the previous import left off.
+picks up where the previous import left off. Before re-enabling the
+callers, follow the verification and backup steps below.
 
 ### Recovery (apply failed mid-run, state out of sync)
 
 When an apply errors out part-way, some resources may exist live but
 be absent from the saved state. Reconcile the pending marker as described
 below before dispatching `seed-state.yml` for the missing resources.
-Verify all imports before starting a fresh apply workflow run.
+Use the module inputs from the bootstrap examples above for each
+import. Verify all imports before re-enabling apply.
 
 ## State management
 
@@ -149,9 +158,11 @@ Once `LATEST_APPLY_RUN_ID` is set, plan, apply and seed-state fail if
 its artifact cannot be downloaded instead of carrying on with an empty
 state. To rebuild a confirmed lost state, dispatch `seed-state.yml` with
 `start_from_empty_state=true` and `expected_recovery_source` set to the
-exact current value of `LATEST_APPLY_RUN_ID`. Once the first import
-succeeds, disable both recovery inputs and import each remaining resource
-in its own fresh workflow run. Never chain seed and apply in the same run.
+exact current value of `LATEST_APPLY_RUN_ID`. Before the first recovery
+import, disable and drain the apply and backup callers as described below. After the first import, disable both recovery
+inputs and import each remaining live resource in a fresh workflow run.
+Verify all imports and follow the verification and backup steps below
+before re-enabling apply. Never chain seed and apply in the same run.
 
 ### Interrupted apply
 
@@ -165,8 +176,10 @@ the recorded pointer. Seed, apply and plan refuse to proceed while the
 marker exists. Backup can continue renewing the recorded artifact without
 clearing the marker, but does not renew the interrupted run's partial
 artifact. That artifact expires after at most 90 days; reconcile before
-its expiry, or preserve an encrypted copy in owner-approved restricted
-storage with the key managed separately.
+its expiry. Preserving an encrypted copy in owner-approved restricted
+storage with the key managed separately may aid recovery, but the current
+workflows cannot restore that copy after the original artifact expires;
+using it requires a separately reviewed restore in GitHub Actions.
 
 Before editing either repository variable, an owner must disable both
 `org-terraform-apply.yml` and `org-terraform-state-backup.yml` in the Actions
@@ -182,7 +195,9 @@ encrypted artifact is usable, verify its provenance and contents privately
 before moving the pointer to that artifact. If the apply never mutated
 resources, verify that the recorded pointer (or its absence before initial
 bootstrap) is still correct. Otherwise reconcile missing state entries
-by importing live resources with the seed workflow. Seed imports only
+by importing live resources with the seed workflow (use
+`working_directory=infra/github-org`, `state_artifact_name=terraform-state`,
+and `state_run_id_variable=LATEST_APPLY_RUN_ID`). Seed imports only
 addresses not already managed; if a resource was recreated under a new ID
 at an address already in state, stop and arrange an explicitly reviewed
 state migration in GitHub Actions before importing. Seed cannot remove or
@@ -203,9 +218,16 @@ Do not merge this verification PR. The regular plan workflow publishes
 its output in the public PR and Actions logs; if confidential plan output
 is needed, stop and arrange a separately reviewed private recovery route
 rather than expose it. Do not run a local plan or apply. If the result is
-unexpected or stale, stop and investigate. Otherwise close the temporary
-PR, re-enable the backup and apply callers, and dispatch a fresh apply
-only if appropriate. Preserve all available artifacts; recover the
+unexpected, stale, or the plan workflow cannot start, stop and
+investigate. If the organization Actions event policy allowing
+`pull_request_target` is missing, an owner must restore the intended
+policy and reconcile its state (see the policy-import example in
+[`main.tf`](main.tf)) before retrying; do not bypass plan verification.
+Otherwise close the temporary PR. Re-enable the backup caller, dispatch
+a fresh backup and verify it successfully renewed the correct recorded
+artifact before re-enabling apply. If renewal fails, keep apply disabled
+until the recorded state is established and renewed. Dispatch a fresh
+apply only if appropriate. Preserve all available artifacts; recover the
 passphrase or use a reviewed migration rather than discarding state
 because its key is unavailable.
 
@@ -214,7 +236,7 @@ variables in addition to the provider's API permissions. It does not write state
 
 ## File layout
 
-```
+```text
 infra/github-org/
 ├── versions.tf                 # OpenTofu and provider versions
 ├── providers.tf                # GitHub provider config
