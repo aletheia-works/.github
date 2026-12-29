@@ -129,15 +129,16 @@ picks up where the previous import left off.
 When an apply errors out part-way and a resource exists live but is
 absent from state, the next apply will 422 on a uniqueness collision.
 Dispatch `seed-state.yml` for that one resource (same form as the
-bootstrap example above) to import it into state, then re-run the
-apply.
+bootstrap example above) to import it into state, then start a fresh
+apply workflow run.
 
 ## State management
 
 State lives only as an encrypted GitHub Actions artifact in this repo
-(90-day retention). The backup workflow renews that artifact weekly and
-after a successful apply, extending its retention window; it does not
-publish state to Release Assets. A `concurrency` group keyed on the
+(90-day retention). The backup workflow uploads a new artifact weekly and
+after a successful apply, then moves the recorded run-ID variable. The
+recorded artifact retains its original expiry if that variable is not
+updated. State is not published to Release Assets. A `concurrency` group keyed on the
 state artifact name serializes apply / seed-state / backup runs against
 this module so the artifact and
 the `LATEST_APPLY_RUN_ID` repo variable can never be updated by two runs
@@ -146,8 +147,11 @@ a queued plan can never cancel an apply waiting in that group.
 
 Once `LATEST_APPLY_RUN_ID` is set, plan, apply and seed-state fail if
 its artifact cannot be downloaded instead of carrying on with an empty
-state. To rebuild a lost state, dispatch `seed-state.yml` with
-`start_from_empty_state=true` and import every resource again.
+state. To rebuild a confirmed lost state, dispatch `seed-state.yml` with
+`start_from_empty_state=true` and `expected_recovery_source` set to the
+exact current value of `LATEST_APPLY_RUN_ID`. Once the first import
+succeeds, disable both recovery inputs and import each remaining resource
+in its own fresh workflow run. Never chain seed and apply in the same run.
 
 ## File layout
 

@@ -87,20 +87,27 @@ jobs:
           LABEL: ${{ inputs.module_label }}
           MODULE_DIR: ${{ inputs.working_directory }}
         run: |
-          echo "::error::The ${ARTIFACT} artifact for run ${RUN_ID} could not be downloaded, so this run cannot renew it${LABEL:+ for ${LABEL}}. Rebuild the state of ${MODULE_DIR} by importing the live resources with the Seed Terraform State workflow, then re-run this one."
+          echo "::error::The ${ARTIFACT} artifact for run ${RUN_ID} could not be downloaded, so this run cannot renew it${LABEL:+ for ${LABEL}}. Rebuild the state of ${MODULE_DIR} by importing the live resources with the Seed Terraform State workflow, using start_from_empty_state=true and expected_recovery_source equal to the current run-id repository variable only for the first import. Disable both recovery inputs afterward; then start a fresh backup run."
           exit 1
 
-      # An encrypted state shows only its envelope, so it is checked for
-      # encrypted data; a state written before encryption still has to list
-      # its resources.
+      # Never renew plaintext state in a public artifact. A legacy state
+      # needs an explicitly reviewed migration, not another plaintext copy.
       - name: Verify the state is usable
         run: |
           if [ ! -f ./state-backup/terraform.tfstate ]; then
             echo "::error::Expected ./state-backup/terraform.tfstate after artifact download but the file is missing."
             exit 1
           fi
-          if ! jq -e '(.encrypted_data | type == "string" and length > 0) or (.resources | length > 0)' ./state-backup/terraform.tfstate >/dev/null 2>&1; then
-            echo "::error::State has neither encrypted data nor resources. Refusing to renew the artifact from it."
+          if ! jq -es '
+            length == 1 and (.[0] |
+              type == "object" and
+              (.encryption_version | type == "string" and length > 0) and
+              (.encrypted_data | type == "string" and length > 0) and
+              (.meta | type == "object") and
+              ((has("version") or has("resources") or has("outputs")) | not)
+            )
+          ' ./state-backup/terraform.tfstate >/dev/null 2>&1; then
+            echo "::error::Expected encrypted OpenTofu state. Refusing to renew a plaintext or invalid artifact."
             exit 1
           fi
 
@@ -110,7 +117,8 @@ jobs:
           name: ${{ inputs.state_artifact_name }}
           path: ./state-backup/terraform.tfstate
           retention-days: 90
-          overwrite: true
+          overwrite: false
+          if-no-files-found: error
 
       - name: Point the run-id variable at this run
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
