@@ -10,3 +10,6 @@
 
 [tools]
 opentofu = "latest"
+arbitre = "latest"
+rumdl = "latest"
+shellcheck = "latest"

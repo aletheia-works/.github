@@ -16,9 +16,19 @@ This repository holds **org-wide defaults and shared CI** for [aletheia-works](h
 | `tests/` | Credential-free state workflow regression tests |
 | `infra/dotgithub/` | OpenTofu config for this `.github` repository's own settings |
 | `brand/` | Org icon and shared brand assets |
-| `mise.toml` | Tool versions for ad-hoc local authoring (`opentofu` for `tofu fmt`/`validate`); plan/apply runs in CI |
+| `mise.toml` | Tool versions for local OpenTofu authoring and Markdown/workflow lint; plan/apply runs in CI |
 
 Individual repositories may override any of the org-wide health files (`SECURITY.md`, `CODE_OF_CONDUCT.md`, `CONTRIBUTING.md`, issue/PR templates) by placing their own versions in the repo root or `.github/`.
+
+## Lint
+
+Install the local tools with `mise install`. CI checks Markdown formatting
+and lint with `rumdl fmt --check .` and `rumdl check .`; use `rumdl fmt .`
+to format files before committing.
+
+Run `arbitre` to inspect workflow, action and Dependabot findings locally.
+ShellCheck is installed for its inline shell analysis. Workflow lint will
+be added to CI after existing findings are addressed.
 
 ## Reusable workflows
 
