@@ -99,7 +99,7 @@ gh workflow run seed-state.yml --repo aletheia-works/.github \
 Each run uploads the updated state artifact and points
 `LATEST_APPLY_RUN_ID_DOTGITHUB` at it, so the next
 `dotgithub-terraform-apply` run picks up where the previous import
-left off. Before re-enabling the callers, follow the verification and
+left off. Before re-enabling apply, follow the verification and
 backup steps below.
 
 ### Recovery (apply failed mid-run, state out of sync)
@@ -156,7 +156,13 @@ or queued. Do not dispatch a concurrent seed or make concurrent manual
 state edits. GitHub's variable-update API does not provide an atomic
 compare-and-swap; disabling and draining both callers is required, not
 optional, even if no backup is currently running. Keep them disabled
-throughout reconciliation.
+throughout reconciliation, and coordinate with other maintainers to avoid
+merges affecting the module until apply is safely restored. Both recorded and partial artifacts retain
+their own expiry while backup is disabled. Check both deadlines.
+For an extended pause with no import or manual state edit underway,
+an owner may re-enable only backup to renew the recorded artifact;
+disable and drain it again before resuming reconciliation. Keep apply
+disabled. Backup does not renew the partial artifact.
 
 Inspect the run named in the marker and the live resources. If its
 encrypted artifact is usable, verify its provenance and contents privately
@@ -189,13 +195,20 @@ rather than expose it. Do not run a local plan or apply. If the result is
 unexpected, stale, or the plan workflow cannot start, stop and
 investigate. If the organization Actions event policy allowing
 `pull_request_target` is missing, an owner must restore the intended
-policy and reconcile its state (see the policy-import example in
-[`infra/github-org/main.tf`](../github-org/main.tf)) before retrying; do not bypass plan verification.
+policy and reconcile the organization module's state. Before any org
+state edit or import, also disable and drain `org-terraform-apply.yml` and
+`org-terraform-state-backup.yml` as described in the [org recovery procedure](../github-org/README.md#interrupted-apply).
+Follow that procedure, including its stop-and-migrate rule for a replaced
+resource, and verify both affected modules before re-enabling either apply.
+Do not bypass plan verification.
 Otherwise close the temporary PR. Re-enable the backup caller, dispatch
 a fresh backup and verify it successfully renewed the correct recorded
 artifact before re-enabling apply. If renewal fails, keep apply disabled
-until the recorded state is established and renewed. Dispatch a fresh
-apply only if appropriate. Preserve all available artifacts; recover the
+until the recorded state is established and renewed. Pushes while apply
+was disabled are not replayed. Before re-enabling apply, verify that main has not changed the
+module since the verification plan; if it has, repeat verification
+against current main. Dispatch a fresh apply for reviewed unapplied
+changes, then confirm its result. Preserve all available artifacts; recover the
 passphrase or use a reviewed migration rather than discarding state
 because its key is unavailable.
 

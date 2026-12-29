@@ -193,7 +193,7 @@ jobs:
               const { data } = await github.rest.actions.getRepoVariable({ ...repo, name });
               runId = data.value;
               if (typeof runId !== 'string' || !/^[1-9][0-9]*$/.test(runId)) {
-                throw new Error(`${name} has an invalid recorded run ID. Correct the variable, or use the explicitly confirmed seed recovery procedure.`);
+                throw new Error(`${name} has an invalid recorded run ID. Correct the variable, or disable and drain the module apply and backup callers before the explicitly confirmed seed recovery procedure in the module README.`);
               }
             } catch (e) {
               if (e.status !== 404) throw e;
@@ -426,7 +426,7 @@ jobs:
               `The attempt to create repository variable \`${process.env.PENDING_VARIABLE}_PENDING_APPLY\` did not complete; apply did not start. Inspect run ${pendingRun}, including token permissions or API errors, and verify whether the marker exists. If it exists, reconcile it as described in the Interrupted apply section of the module README. Never clear an unverified marker.`,
             ] : clearanceUnconfirmed ? [
               '',
-              `The marker clearance attempt did not complete. Inspect run ${pendingRun} and verify the recorded pointer and whether repository variable \`${process.env.PENDING_VARIABLE}_PENDING_APPLY\` still exists. If it exists, reconcile it as described in the Interrupted apply section of the module README; if absent, verify the published artifact and pointer before retrying. Never recreate or clear an unverified marker.`,
+              `The marker clearance attempt did not complete. Inspect run ${pendingRun} and verify the recorded pointer and whether repository variable \`${process.env.PENDING_VARIABLE}_PENDING_APPLY\` still exists and which run it names. Reconcile only the run named in the marker as described in the Interrupted apply section of the module README; if absent, verify the published artifact and pointer before retrying. Never recreate or clear an unverified marker.`,
             ] : ['', `An owner must inspect run ${pendingRun} and reconcile state before clearing repository variable \`${process.env.PENDING_VARIABLE}_PENDING_APPLY\`. Follow the Interrupted apply section in the module README.`];
             const runUrl = `https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
             const labels = JSON.parse(process.env.FAILURE_ISSUE_LABELS || '[]');

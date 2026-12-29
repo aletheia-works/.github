@@ -13,7 +13,7 @@ name: Seed Terraform State (import mode)
 #   module README before dispatching recovery imports.
 # - A rejected first create may not produce any partial state. Verify
 #   the marker and recorded state before clearing it for reviewed imports.
-# - This workflow does the one thing that breaks the wall: it runs
+# - This workflow runs
 #   `tofu import` against the existing live resource so state catches
 #   up, then publishes the new state through the same artifact +
 #   run-id-variable channel apply uses.
@@ -78,7 +78,7 @@ on:
         type: string
         default: LATEST_APPLY_RUN_ID
       start_from_empty_state:
-        description: "One-time recovery after confirming the recorded artifact is lost and cannot be downloaded, or its pointer is malformed. Requires expected_recovery_source. Disable for all subsequent imports."
+        description: "One-time recovery after confirming the recorded artifact is lost and cannot be downloaded, or its pointer is malformed. Disable and drain apply and backup per the module README before recovery. Requires expected_recovery_source. Disable for all subsequent imports."
         required: false
         type: boolean
         default: false
@@ -129,7 +129,7 @@ on:
         type: string
         default: LATEST_APPLY_RUN_ID
       start_from_empty_state:
-        description: "One-time recovery after confirming the recorded artifact is lost and cannot be downloaded, or its pointer is malformed. Requires expected_recovery_source. Disable for all subsequent imports."
+        description: "One-time recovery after confirming the recorded artifact is lost and cannot be downloaded, or its pointer is malformed. Disable and drain apply and backup per the module README before recovery. Requires expected_recovery_source. Disable for all subsequent imports."
         required: false
         type: boolean
         default: false
@@ -284,7 +284,7 @@ jobs:
             }
             const validRunId = /^[1-9][0-9]*$/.test(runId);
             if (found && !validRunId && !recover) {
-              throw new Error(`${name} is not a valid run ID. Correct it, or explicitly confirm that its state is lost and supply both recovery inputs.`);
+              throw new Error(`${name} is not a valid run ID. Correct it, or explicitly confirm that its state is lost, disable and drain the module apply and backup callers, and supply both recovery inputs per the module README.`);
             }
             if (runId === String(context.runId)) {
               throw new Error('This run already published state. Start a new workflow run for each import.');
