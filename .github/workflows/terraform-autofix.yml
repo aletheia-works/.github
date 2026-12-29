@@ -18,6 +18,12 @@ on:
         type: string
         required: false
         default: "chore(tofu): auto-fix formatting"
+    secrets:
+      # Keep declarations optional for existing inherited callers and for
+      # conditionally skipped jobs. Preserve the existing runtime checks.
+      TF_TOKEN_GITHUB:
+        description: "GitHub token for the OpenTofu operations."
+        required: false
 
 permissions:
   contents: write
