@@ -64,36 +64,100 @@ jobs:
         working-directory: ${{ inputs.working_directory }}
 
     steps:
-      - name: Checkout PR branch
+      - name: Check PR is still current
+        id: current
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          retries: 3
+          script: |
+            const event = context.payload.pull_request;
+            const { data: pr } = await github.rest.pulls.get({
+              ...context.repo, pull_number: event.number,
+            });
+            const current = pr.state === 'open' && pr.head.sha === event.head.sha &&
+              pr.head.repo?.full_name === event.head.repo.full_name;
+            if (!current) core.notice('Skipping autofix: the PR was closed or its head changed.');
+            core.setOutput('current', String(current));
+
+      - name: Checkout exact PR head
+        id: checkout
+        if: steps.current.outputs.current == 'true'
+        continue-on-error: true
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.ref }}
+          ref: ${{ github.event.pull_request.head.sha }}
           repository: ${{ github.event.pull_request.head.repo.full_name }}
           token: ${{ secrets.TF_TOKEN_GITHUB }}
           persist-credentials: true
           allow-unsafe-pr-checkout: true
 
+      - name: Check checkout failure
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          retries: 3
+          script: |
+            const event = context.payload.pull_request;
+            const { data: pr } = await github.rest.pulls.get({
+              ...context.repo, pull_number: event.number,
+            });
+            if (pr.state === 'open' && pr.head.sha === event.head.sha &&
+                pr.head.repo?.full_name === event.head.repo.full_name) {
+              core.setFailed('Checkout failed for the current open PR.');
+            } else {
+              core.notice('Skipping autofix: the PR was closed or its head changed during checkout.');
+            }
+
       - name: Setup OpenTofu
+        if: steps.checkout.outcome == 'success'
         uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
         with:
           tofu_version: ${{ inputs.tofu_version }}
           tofu_wrapper: false
 
       - name: Tofu Format
+        if: steps.checkout.outcome == 'success'
         run: tofu fmt -recursive
 
       - name: Commit and push fixes
+        if: steps.checkout.outcome == 'success'
         working-directory: ${{ github.workspace }}
         env:
           COMMIT_MESSAGE: ${{ inputs.commit_message }}
           PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           if git diff --quiet; then
             echo "No formatting changes to commit."
+            exit 0
+          fi
+          current_pr() {
+            gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq \
+              '.state == "open" and .head.sha == env.PR_HEAD_SHA and .head.repo.full_name == env.PR_HEAD_REPO'
+          }
+          current="$(current_pr)"
+          if [ "$current" != true ]; then
+            echo "Skipping autofix: the PR was closed or its head changed before push."
             exit 0
           fi
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
           git commit -m "${COMMIT_MESSAGE}"
-          git push origin "HEAD:${PR_HEAD_REF}"
+          # Only push a descendant of the exact event head, and never
+          # recreate a branch deleted by auto-merge or overwrite a new push.
+          git merge-base --is-ancestor "$PR_HEAD_SHA" HEAD
+          if git push --force-with-lease="refs/heads/$PR_HEAD_REF:$PR_HEAD_SHA" origin "HEAD:refs/heads/$PR_HEAD_REF"; then
+            exit 0
+          fi
+          current="$(current_pr)"
+          if [ "$current" != true ]; then
+            echo "Skipping autofix: the PR was closed or its head changed during push."
+            exit 0
+          fi
+          echo "::error::Autofix push failed for the current open PR."
+          exit 1
