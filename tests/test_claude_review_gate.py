@@ -76,6 +76,7 @@ class GateTest(unittest.TestCase):
         self.assertFalse(self.output.exists())
         summary = self.summary.read_text() if self.summary.exists() else ""
         self.assertNotIn("Claude review skipped", run.stdout + run.stderr + summary)
+        self.assertNotIn("::warning::", run.stdout)
         self.assertNotIn("Traceback", run.stderr)
 
     def test_completed_review(self):
@@ -146,6 +147,7 @@ class GateTest(unittest.TestCase):
         run = self.classify([error(429, subtype="error_during_execution")])
         self.assertNotEqual(0, run.returncode)
         self.assertIn("non-success terminal result", run.stderr)
+        self.assertNotIn("::warning::", run.stdout)
         self.assertFalse(self.output.exists())
 
     def test_cancelled_action(self):
@@ -244,7 +246,8 @@ subprocess.run = fake_gh
         self.assertEqual(0, run.returncode, run.stderr)
         self.assertTrue(posted["body"].endswith("<!-- claude-review head=" + "a" * 40 + " -->"))
         self.assertIn("No new defect was reported by this attempt", posted["body"])
-        self.assertIn("Earlier findings are not cleared", posted["body"])
+        self.assertIn("Earlier findings, if any, remain until addressed", posted["body"])
+        self.assertNotIn("This is not a completed review.", posted["body"])
 
     def test_failed_post_is_hard_failure(self):
         run, _ = self.post(True, 1)
@@ -273,9 +276,10 @@ subprocess.run = fake_gh
         run, posted = self.post(False, 0, "quota")
         self.assertEqual(0, run.returncode, run.stderr)
         self.assertEqual("a" * 40, posted["commit_id"])
-        self.assertIn("This attempt did not complete a review", posted["body"])
+        self.assertIn("This attempt did not complete a review of this head", posted["body"])
+        self.assertIn("Re-run when usage is available", posted["body"])
         self.assertIn("https://github.com/example/example/actions/runs/123/attempts/2", posted["body"])
-        self.assertIn("Earlier findings still apply", posted["body"])
+        self.assertIn("Earlier findings, if any, remain until addressed", posted["body"])
         self.assertNotIn("This commit was not reviewed", posted["body"])
         self.assertEqual([], posted["comments"])
         self.assertNotIn("<!-- claude-review", posted["body"])

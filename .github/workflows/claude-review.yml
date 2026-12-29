@@ -516,8 +516,8 @@ jobs:
               if submit({"commit_id": env["HEAD"], "event": "COMMENT", "body":
                          "### Claude review skipped\n\nClaude usage or rate limit reached in "
                          f"[this review attempt]({run_url}) for {env['HEAD']}. "
-                         "This attempt did not complete a review. Earlier findings still apply "
-                         "until addressed; re-run when usage is available if another review is needed.",
+                         "This attempt did not complete a review of this head. Re-run when usage is "
+                         "available. Earlier findings, if any, remain until addressed.",
                          "comments": []}):
                   sys.exit("GitHub did not take the usage-limit notice")
               sys.exit(0)
@@ -623,7 +623,7 @@ jobs:
                       + (f"what changed since {env['LAST']}" if env["SCOPE"] == "update" else "the whole pull request")
                       + " on your own machine, and do not write about them in public before the fix.\n")
               elif not kept:
-                  body += "\nNo new defect was reported by this attempt. Earlier findings are not cleared.\n"
+                  body += "\nNo new defect was reported by this attempt. Earlier findings, if any, remain until addressed.\n"
                   if not complete:
                       body += "This is not a completed review.\n"
               for f in rest:
@@ -644,4 +644,4 @@ jobs:
           if post(inline, rest) and (not inline or post([], kept)):
               sys.exit("GitHub did not take the review")
           if not complete:
-              sys.exit("Claude review did not complete successfully; findings were posted without marking this head reviewed")
+              sys.exit("Claude review did not complete successfully; review posted without marking this head reviewed")
