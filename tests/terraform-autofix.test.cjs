@@ -2,15 +2,19 @@ const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { test } = require('node:test');
+const { spawnSync } = require('node:child_process');
 
 const yaml = readFileSync(join(__dirname, '..', '.github', 'workflows', 'terraform-autofix.yml'), 'utf8').replace(/\r\n/g, '\n');
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 
-function script(name) {
+function block(name) {
   const start = yaml.indexOf('      - name: ' + name + '\n');
   assert.notEqual(start, -1);
-  const block = yaml.slice(start).split(/\n      - name: /)[0];
-  const lines = block.split('          script: |\n')[1].split('\n');
+  return yaml.slice(start).split(/\n      - name: /)[0];
+}
+
+function script(name) {
+  const lines = block(name).split('          script: |\n')[1].split('\n');
   const source = [];
   for (const line of lines) {
     if (line.startsWith('            ')) source.push(line.slice(12));
@@ -25,6 +29,7 @@ const current = { state: 'open', head: event.head };
 const closed = { ...current, state: 'closed' };
 const newHead = { ...current, head: { ...event.head, sha: 'new' } };
 const gone = { ...current, head: { ...event.head, repo: null } };
+const renamed = { ...current, head: { ...event.head, repo: { full_name: 'org/renamed' } } };
 
 async function run(name, pr) {
   const outputs = {};
@@ -48,7 +53,7 @@ async function run(name, pr) {
 test('current PR permits autofix', async () => {
   assert.equal((await run('Check PR is still current', current)).outputs.current, 'true');
 });
-for (const [name, pr] of [['closed', closed], ['updated', newHead], ['deleted fork', gone]]) {
+for (const [name, pr] of [['closed', closed], ['updated', newHead], ['deleted fork', gone], ['renamed fork', renamed]]) {
   test(name + ' PR skips checkout', async () => {
     const result = await run('Check PR is still current', pr);
     assert.equal(result.outputs.current, 'false');
@@ -65,11 +70,136 @@ test('API failures are not hidden', async () => {
   await assert.rejects(run('Check PR is still current', new Error('403')), /403/);
   await assert.rejects(run('Check checkout failure', new Error('403')), /403/);
 });
-test('checkout and push are bound to the exact PR head, with guarded failure', () => {
-  assert.ok(yaml.includes('ref: ${{ github.event.pull_request.head.sha }}'));
-  assert.ok(yaml.includes('git merge-base --is-ancestor "$PR_HEAD_SHA" HEAD'));
-  assert.ok(yaml.includes('git push --force-with-lease="refs/heads/$PR_HEAD_REF:$PR_HEAD_SHA"'));
-  assert.equal((yaml.match(/current="\$\(current_pr\)"/g) || []).length, 2);
-  assert.ok(yaml.includes('Autofix push failed for the current open PR.'));
-  assert.ok(yaml.includes('set -euo pipefail'));
+test('checkout and downstream step conditions are wired to the exact event head', () => {
+  assert.match(block('Checkout exact PR head'), /\n        if: steps\.current\.outputs\.current == 'true'\n/);
+  assert.match(block('Checkout exact PR head'), /\n        continue-on-error: true\n/);
+  assert.ok(block('Checkout exact PR head').includes('ref: ${{ github.event.pull_request.head.sha }}'));
+  assert.ok(block('Checkout exact PR head').includes('repository: ${{ github.event.pull_request.head.repo.full_name }}'));
+  assert.match(block('Check checkout failure'), /\n        if: steps\.checkout\.outcome == 'failure'\n/);
+  for (const step of ['Setup OpenTofu', 'Tofu Format', 'Commit and push fixes']) {
+    assert.match(block(step), /\n        if: steps\.checkout\.outcome == 'success'\n/);
+  }
+});
+
+const pushScript = block('Commit and push fixes').split('        run: |\n')[1]
+  .split('\n').map(line => line.slice(10)).join('\n');
+
+// Run the actual workflow bash body with a simulated GitHub API and git.
+// The actual jq expression runs against fixture responses, not a duplicate
+// implementation of the decision logic; no network or repository is touched.
+const fixture = `
+counter=$(mktemp)
+trap 'rm -f "$counter"' EXIT
+echo 0 > "$counter"
+gh() {
+  [ "$1" = api ] && [ "$2" = "repos/org/repo/pulls/118" ] && [ "$3" = --jq ] || return 99
+  local index status body
+  index=$(cat "$counter")
+  echo "$((index + 1))" > "$counter"
+  read -ra sequence <<< "$GH_SEQUENCE"
+  status=\${sequence[$index]:-unexpected}
+  case "$status" in
+    current) body='{"state":"open","head":{"sha":"abc","repo":{"full_name":"org/repo"}}}' ;;
+    landed) body='{"state":"open","head":{"sha":"fix","repo":{"full_name":"org/repo"}}}' ;;
+    moved) body='{"state":"open","head":{"sha":"new","repo":{"full_name":"org/repo"}}}' ;;
+    closed) body='{"state":"closed","head":{"sha":"abc","repo":{"full_name":"org/repo"}}}' ;;
+    renamed) body='{"state":"open","head":{"sha":"abc","repo":{"full_name":"org/renamed"}}}' ;;
+    plain502) echo 'fixture non-JSON gateway response'; echo "gh: HTTP 502" >&2; return 1 ;;
+    403|502|503) echo "gh: fixture failure (HTTP $status)" >&2; return 1 ;;
+    *) echo "Unexpected API request" >&2; return 99 ;;
+  esac
+  printf '%s\\n' "$body" | "$AUTOFIX_TEST_JQ" -r "$4"
+}
+sleep() { echo "retry $1" >&2; }
+git() {
+  case "$1" in
+    diff) return "$DIFF_STATUS" ;;
+    config|add) return 0 ;;
+    commit) echo 'commit called'; return 0 ;;
+    rev-parse) echo fix ;;
+    merge-base) [ "$2 $3 $4" = "--is-ancestor abc HEAD" ] || return 99 ;;
+    push)
+      [ "$2 $3 $4" = "--force-with-lease=refs/heads/topic:abc origin HEAD:refs/heads/topic" ] || return 99
+      echo 'push called'
+      return "$PUSH_STATUS"
+      ;;
+    *) return 99 ;;
+  esac
+}
+`;
+
+function push(sequence, { pushStatus = 0, diffStatus = 1 } = {}) {
+  const result = spawnSync(process.env.AUTOFIX_TEST_BASH || 'bash', ['-c', fixture + '\n' + pushScript], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      AUTOFIX_TEST_JQ: process.env.AUTOFIX_TEST_JQ || 'jq',
+      GH_SEQUENCE: sequence,
+      DIFF_STATUS: String(diffStatus),
+      PUSH_STATUS: String(pushStatus),
+      GITHUB_REPOSITORY: 'org/repo',
+      PR_HEAD_REPO: 'org/repo',
+      PR_NUMBER: '118',
+      PR_HEAD_SHA: 'abc',
+      PR_HEAD_REF: 'topic',
+      COMMIT_MESSAGE: 'format',
+      GH_TOKEN: '',
+    },
+  });
+  assert.ifError(result.error);
+  return { status: result.status, output: result.stdout + result.stderr };
+}
+
+test('no formatting changes needs no API call or push', () => {
+  const result = push('', { diffStatus: 0 });
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /No formatting changes/);
+  assert.doesNotMatch(result.output, /commit called|push called/);
+});
+test('transient API failure retries before push', () => {
+  for (const status of ['502', 'plain502']) {
+    const result = push(status + ' current');
+    assert.equal(result.status, 0, result.output);
+    assert.match(result.output, /retry 1/);
+    assert.match(result.output, /push called/);
+  }
+});
+test('persistent or permanent API failure never pushes', () => {
+  for (const sequence of ['502 503 502', '403']) {
+    const result = push(sequence);
+    assert.equal(result.status, 1, result.output);
+    assert.match(result.output, /Cannot verify the current PR/);
+    assert.doesNotMatch(result.output, /commit called|push called/);
+    assert.equal((result.output.match(/retry \d/g) || []).length, sequence === '403' ? 0 : 2);
+  }
+});
+test('closed, moved and renamed PRs skip before any commit', () => {
+  for (const status of ['closed', 'moved', 'renamed']) {
+    const result = push(status);
+    assert.equal(result.status, 0, result.output);
+    assert.match(result.output, /Skipping autofix/);
+    assert.doesNotMatch(result.output, /commit called|push called/);
+  }
+});
+test('successful push needs only the first API read', () => {
+  const result = push('current');
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /push called/);
+});
+test('failed push is verified, including bounded transient retry', () => {
+  for (const [status, expected, message] of [
+    ['closed', 0, /Skipping autofix/],
+    ['moved', 0, /Skipping autofix/],
+    ['renamed', 0, /Skipping autofix/],
+    ['landed', 0, /commit reached the PR/],
+    ['502 landed', 0, /commit reached the PR/],
+    ['current', 1, /push failed for the current open PR/],
+    ['403', 1, /result could not be verified/],
+  ]) {
+    const result = push('current ' + status, { pushStatus: 1 });
+    assert.equal(result.status, expected, result.output);
+    assert.match(result.output, /push called/);
+    assert.match(result.output, message);
+    assert.equal((result.output.match(/push called/g) || []).length, 1);
+  }
 });
