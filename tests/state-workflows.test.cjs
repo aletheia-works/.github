@@ -29,7 +29,7 @@ function stepScript(yaml, name) {
     else if (line === '') result.push('');
     else break;
   }
-  return new AsyncFunction('github', 'context', 'core', 'process', result.join('\n'));
+  return new AsyncFunction('github', 'context', 'core', 'process', 'require', result.join('\n'));
 }
 const context = { repo: { owner: 'synthetic', repo: 'test' }, runId: 222 };
 const apiError = status => Object.assign(new Error('HTTP ' + status), { status });
@@ -178,7 +178,7 @@ for (const [name, yaml] of [['seed', seed], ['apply', apply], ['plan', plan]]) {
       throw apiError(404);
     };
     await run(yaml, step, {}, { getRepoVariable: absent, listRepoVariables: ok });
-    await assert.rejects(() => run(yaml, step, {}, { getRepoVariable: get('222') }), /unresolved apply/);
+    await assert.rejects(() => run(yaml, step, {}, { getRepoVariable: get('222') }), /unresolved apply.*disable and drain.*module README/);
     await assert.rejects(() => run(yaml, step, {}, { getRepoVariable: absent, listRepoVariables: failApi(403) }), /403/);
     await assert.rejects(() => run(yaml, step, {}, { getRepoVariable: failApi(500) }), /500/);
   });
@@ -201,8 +201,8 @@ test('backup renews the recorded state without changing the pending marker', asy
   const resolve = 'Resolve the run holding the state';
   assert.deepEqual(await run(backup, resolve, {}, { getRepoVariable: pointer(get('333')) }), { run_id: '333' });
   await assert.rejects(() => run(backup, resolve, {}, { getRepoVariable: pointer(get('222')) }), /already recorded/);
-  await assert.rejects(() => run(backup, resolve, {}, { getRepoVariable: pointer(get('bad')) }), /valid run ID/);
-  await assert.rejects(() => run(backup, resolve, { QUEUED_RUN_ID: '' }, { getRepoVariable: pointer(failApi(404)), listRepoVariables: ok }), /TEST_STATE is unset.*Reconcile any pending apply first/);
+  await assert.rejects(() => run(backup, resolve, {}, { getRepoVariable: pointer(get('bad')) }), /valid run ID.*disable and drain.*Reconcile any pending apply first/);
+  await assert.rejects(() => run(backup, resolve, { QUEUED_RUN_ID: '' }, { getRepoVariable: pointer(failApi(404)), listRepoVariables: ok }), /TEST_STATE is unset.*disable and drain.*Reconcile any pending apply first/);
   await assert.rejects(() => run(backup, resolve, {}, { getRepoVariable: pointer(failApi(404)), listRepoVariables: ok }), /not a readable repository variable/);
   await assert.rejects(() => run(backup, resolve, { QUEUED_RUN_ID: '' }, { getRepoVariable: pointer(failApi(404)), listRepoVariables: failApi(403) }), /403/);
   await assert.rejects(() => run(backup, resolve, {}, { getRepoVariable: pointer(failApi(500)) }), /500/);
@@ -367,3 +367,33 @@ for (const [name, yaml] of [['seed', seed], ['apply', apply], ['backup', backup]
     }
   });
 }
+
+test('plan comment identifies the actual PR head, not pull_request_target base SHA', async () => {
+  const head = 'a'.repeat(40);
+  const base = 'b'.repeat(40);
+  const env = {
+    PLAN_OUTPUT_PATH: 'plan_output.txt',
+    WORKING_DIRECTORY: 'infra/test',
+    FMT_STATUS: 'success',
+    VALIDATE_STATUS: 'success',
+    PLAN_STATUS: 'success',
+  };
+  assert.match(stepBlock(plan, 'Checkout'), /ref: \$\{\{ github\.event\.pull_request\.head\.sha \|\| github\.sha \}\}/);
+  let posted;
+  const issues = {
+    listComments: async () => ({ data: [] }),
+    createComment: async data => { posted = data; },
+  };
+  await stepScript(plan, 'Post Plan to PR')(
+    { rest: { issues } },
+    { ...context, sha: base, actor: 'synthetic', issue: { number: 1 },
+      payload: { pull_request: { head: { sha: head } } } },
+    {}, { env },
+    name => {
+      assert.equal(name, 'fs');
+      return { readFileSync: () => 'No changes.' };
+    },
+  );
+  assert.ok(posted.body.includes('Planned head: ' + head));
+  assert.ok(!posted.body.includes(base.slice(0, 7)));
+});

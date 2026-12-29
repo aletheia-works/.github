@@ -77,7 +77,7 @@ jobs:
               return;
             }
             core.setOutput('pending', 'true');
-            core.warning(`${name} indicates an unresolved apply. Renewing only the recorded state; the marker is left intact. Any partial artifact in the interrupted run expires after at most 90 days and is not renewed here. Inspect and reconcile before expiry; disable and drain apply and backup workflows before editing the pointer.`);
+            core.warning(`${name} indicates an unresolved apply. Renewing only the recorded state; the marker is left intact. Any partial artifact in the interrupted run expires after at most 90 days and is not renewed here. Before editing the marker or pointer, disable and drain apply and backup workflows; follow the module README and reconcile before expiry.`);
 
       - name: Require a new state artifact
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
@@ -115,10 +115,10 @@ jobs:
                 throw new Error(`${name} is not a readable repository variable. State pointers must be repository-scoped; check permissions and the variable before retrying.`);
               }
               await github.rest.actions.listRepoVariables({ ...repo, per_page: 1 });
-              throw new Error(`${name} is unset; no recorded state can be renewed. Reconcile any pending apply first. For bootstrap imports, disable and drain the module apply and backup callers before importing; follow the module README. An initial apply is appropriate only when no managed resources exist.`);
+              throw new Error(`${name} is unset; no recorded state can be renewed. Before editing the marker or pointer or importing, disable and drain the module apply and backup callers; follow the module README. Reconcile any pending apply first. An initial apply is appropriate only when no managed resources exist.`);
             }
             if (typeof data.value !== 'string' || !/^[1-9][0-9]*$/.test(data.value)) {
-              throw new Error(`${name} does not contain a valid run ID; refusing to renew unknown state. Reconcile any pending apply first. Before recovery imports, disable and drain the module apply and backup callers; follow the module README.`);
+              throw new Error(`${name} does not contain a valid run ID; refusing to renew unknown state. Before editing the marker or pointer or importing, disable and drain the module apply and backup callers; follow the module README. Reconcile any pending apply first.`);
             }
             if (data.value === String(context.runId)) {
               throw new Error('This run already recorded state. Start a fresh backup run.');

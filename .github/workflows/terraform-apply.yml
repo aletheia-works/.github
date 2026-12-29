@@ -110,7 +110,7 @@ jobs:
               await github.rest.actions.listRepoVariables({ ...repo, per_page: 1 });
               return;
             }
-            throw new Error(`${name} indicates an unresolved apply. Reconcile the state and clear the marker only after owner verification.`);
+            throw new Error(`${name} indicates an unresolved apply. Before editing the marker or pointer, disable and drain the module apply and backup callers; follow the Interrupted apply section of the module README. Reconcile the state and clear the marker only after owner verification.`);
 
       # A reusable caller must use a fresh run for apply after seed. Do
       # not proceed with stale state or replace an artifact from an earlier

@@ -111,7 +111,7 @@ jobs:
               await github.rest.actions.listRepoVariables({ ...repo, per_page: 1 });
               return;
             }
-            throw new Error(`${name} indicates an unresolved apply (run ${runId}). If the run is still active, wait for it to finish and re-run this plan. Never clear a marker while an apply is active; owner reconciliation is required if it remains afterward.`);
+            throw new Error(`${name} indicates an unresolved apply (run ${runId}). If the run is still active, wait for it to finish and re-run this plan. Never clear a marker while an apply is active; if it remains afterward, disable and drain the module apply and backup callers before editing the marker or pointer. Follow the Interrupted apply section of the module README for owner reconciliation.`);
 
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -309,7 +309,7 @@ jobs:
             </details>
 
             ---
-            *Triggered by: @${context.actor} | Commit: ${context.sha.slice(0, 7)}*
+            *Triggered by: @${context.actor} | Planned head: ${context.payload.pull_request.head.sha}*
             ${marker}
             `;
 

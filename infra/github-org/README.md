@@ -190,10 +190,13 @@ state edits. GitHub's variable-update API does not provide an atomic
 compare-and-swap; disabling and draining both callers is required, not
 optional, even if no backup is currently running. Keep them disabled
 throughout reconciliation. Coordinate a maintenance window with all
-maintainers: freeze merges and other changes affecting the module,
-including automated merges, until verification and recovery are complete.
-If this cannot be arranged, stop; the workflow cannot guarantee that
-a manual recovery is isolated from concurrent changes.
+maintainers: freeze all merges to main (including automated merges)
+and other changes affecting the module until recovery is complete.
+If this cannot be arranged, stop; manual recovery is not isolated
+from concurrent changes. If main's configuration prevents recovery,
+keep apply and backup disabled and drain their runs, merge only a
+separately reviewed corrective PR, then verify from the new main.
+Do not allow any main merges during verification.
 Both recorded and partial artifacts retain their own expiry while backup
 is disabled. Check both deadlines. For an extended pause with no import
 or manual state edit underway, an owner may re-enable only backup,
@@ -224,9 +227,17 @@ recovery import fails, stop and reconcile again before continuing.
 
 After recovery, open a temporary verification PR from current main
 with a documentation-only change under this module's directory (leave
-the OpenTofu configuration unchanged). Record the main commit on which
-the PR head is based and the exact planned PR head. Review the resulting
-Actions plan for only expected remaining changes, not necessarily zero changes.
+the OpenTofu configuration unchanged). Review the resulting Actions
+plan for only expected remaining changes, not necessarily zero changes.
+Record the complete planned head shown in its PR plan comment. Before
+closing the temporary PR, check that it matches the current head using
+`gh pr view <PR> --json headRefOid --jq .headRefOid`. In a git checkout
+with origin pointing to this repository, run `git fetch origin main:refs/remotes/origin/main` and
+`git fetch origin refs/pull/<PR>/head`, and confirm
+`git rev-parse FETCH_HEAD` matches the planned head. Record
+`git merge-base origin/main FETCH_HEAD`; it must equal current
+`git rev-parse origin/main`. Stop on a mismatch or failed plan and
+repeat verification from current main after any reviewed correction.
 Do not merge this verification PR. The regular plan workflow publishes
 its output in the public PR and Actions logs; if confidential plan output
 is needed, stop and arrange a separately reviewed private recovery route
@@ -243,10 +254,11 @@ a fresh backup and verify it successfully renewed the correct recorded
 artifact before re-enabling apply. If renewal fails, keep apply disabled
 until the recorded state is established and renewed. Pushes while apply
 was disabled are not replayed. While the maintenance freeze is still in
-effect, verify that current main matches the recorded main commit used
-by the successfully planned PR head, then re-enable apply and check
-again before dispatching an apply or ending the freeze. If main has
-changed, stop, disable and drain apply and backup again, and repeat
+effect, fetch main again and verify that its tip matches the recorded
+merge base of the successfully planned PR head. Re-enable apply and
+repeat that fetch and comparison before dispatching an apply or ending
+the freeze. If main has changed, stop, disable and drain apply and
+backup again, and repeat
 verification with a new or updated PR based on current main; rerunning
 the old PR head is not sufficient. Dispatch a fresh apply only for
 reviewed unapplied changes and confirm its result. If no further apply
