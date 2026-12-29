@@ -7,8 +7,8 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -26,5 +26,9 @@ jobs:
         with:
           install_args: rumdl
           cache: false
-      - run: rumdl fmt --check .
-      - run: rumdl check .
+      - name: Check Markdown formatting
+        id: markdown_format
+        run: rumdl fmt --check .
+      - name: Check Markdown lint
+        if: ${{ !cancelled() && (success() || steps.markdown_format.outcome == 'failure') }}
+        run: rumdl check .
