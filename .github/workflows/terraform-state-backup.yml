@@ -115,10 +115,10 @@ jobs:
                 throw new Error(`${name} is not a readable repository variable. State pointers must be repository-scoped; check permissions and the variable before retrying.`);
               }
               await github.rest.actions.listRepoVariables({ ...repo, per_page: 1 });
-              throw new Error(`${name} is unset; no recorded state can be renewed. Reconcile any pending apply first. If this is a new module, bootstrap it with Seed Terraform State or its initial apply.`);
+              throw new Error(`${name} is unset; no recorded state can be renewed. Reconcile any pending apply first. For bootstrap imports, disable and drain the module apply and backup callers before importing; follow the module README. An initial apply is appropriate only when no managed resources exist.`);
             }
             if (typeof data.value !== 'string' || !/^[1-9][0-9]*$/.test(data.value)) {
-              throw new Error(`${name} does not contain a valid run ID; refusing to renew unknown state.`);
+              throw new Error(`${name} does not contain a valid run ID; refusing to renew unknown state. Reconcile any pending apply first. Before recovery imports, disable and drain the module apply and backup callers; follow the module README.`);
             }
             if (data.value === String(context.runId)) {
               throw new Error('This run already recorded state. Start a fresh backup run.');
