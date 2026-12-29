@@ -98,11 +98,10 @@ left off.
 
 ### Recovery (apply failed mid-run, state out of sync)
 
-When an apply errors out part-way and a resource exists live but is
-absent from state, the next apply will 422 on a uniqueness collision.
-Dispatch `seed-state.yml` for that one resource (same form as the
-bootstrap example above) to import it into state, then start a fresh
-apply workflow run.
+When an apply errors out part-way, some resources may exist live but
+be absent from the saved state. Reconcile the pending marker as described
+below before dispatching `seed-state.yml` for the missing resources.
+Verify all imports before starting a fresh apply workflow run.
 
 ## State management
 
@@ -126,19 +125,32 @@ after the first import.
 
 An apply creates a repository variable named after its run-ID pointer with
 the suffix `_PENDING_APPLY` immediately before mutating resources. It is
-cleared only after encrypted state is uploaded and the pointer is
-successfully recorded. If an apply is cancelled or state publication
-fails, seed, apply, plan and backup refuse to proceed while the marker
-exists. The last good artifact remains available.
+cleared only after a successful apply, encrypted state upload, and
+pointer publication. Any failed or cancelled apply, including a failed
+first apply with no state file, retains its marker for owner inspection.
+An available encrypted partial artifact is retained but does not replace
+the recorded pointer. Seed, apply and plan refuse to proceed while the
+marker exists. Backup can continue renewing the recorded artifact without
+clearing the marker; its retention still depends on successful renewal.
 
-An owner must inspect the recorded apply run and reconcile its state
-before clearing the marker. If an encrypted state artifact exists for
-that run, verify its provenance and contents privately before updating
-the pointer. If it does not, reconstruct the state under controlled
-maintenance, without concurrent automated applies. Do not clear a marker
-merely to retry a run or delete a downloadable artifact because its key
-is unavailable. Preserve the last good state and recover the passphrase
-or perform an explicitly reviewed migration.
+Before attempting recovery, an owner must disable this module's apply
+caller in the Actions UI and verify that no apply or seed is running or
+queued. Wait for any active backup to finish before editing the pointer;
+temporarily disable its caller if needed. Inspect the run named in the
+marker and the live resources. If its encrypted artifact is usable, verify
+its provenance and contents privately before updating the pointer. If
+the apply never mutated resources, the existing pointer (or absence of
+one before initial bootstrap) may still be correct. Otherwise reconstruct
+state by importing live resources using the seed workflow: only with
+automated apply disabled and no concurrent state operations, clear the
+marker when ready to start the reviewed recovery imports. Never clear it
+merely to retry an uncertain run. Confirm all imports and inspect a clean
+plan privately before re-enabling apply and backup. Preserve all available
+artifacts; recover the passphrase or perform an explicitly reviewed
+migration rather than discarding state because its key is unavailable.
+
+The plan workflow requires its GitHub token to read repository variables
+in addition to the provider's API permissions. It does not write state.
 
 ## File layout
 

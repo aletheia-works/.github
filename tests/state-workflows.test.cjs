@@ -42,12 +42,12 @@ const defaults = {
   STATE_ARTIFACT_NAME: 'test-artifact',
 };
 
-async function run(yaml, step, env, actions) {
+async function run(yaml, step, env, actions, issues = {}) {
   const outputs = {};
   await stepScript(yaml, step)(
-    { rest: { actions } },
-    context,
-    { setOutput: (key, value) => { outputs[key] = value; } },
+    { rest: { actions, issues } },
+    { ...context, sha: '1234567890', workflow: 'test' },
+    { setOutput: (key, value) => { outputs[key] = value; }, warning: message => { outputs.warning = message; } },
     { env: { ...defaults, ...env } },
   );
   return outputs;
@@ -133,7 +133,7 @@ for (const [name, yaml, step] of [
   });
 }
 
-for (const [name, yaml] of [['seed', seed], ['apply', apply], ['plan', plan], ['backup', backup]]) {
+for (const [name, yaml] of [['seed', seed], ['apply', apply], ['plan', plan]]) {
   test(name + ' blocks unresolved applies and does not confuse permission denial with absence', async () => {
     const step = 'Guard unresolved apply';
     const absent = async args => {
@@ -146,6 +146,32 @@ for (const [name, yaml] of [['seed', seed], ['apply', apply], ['plan', plan], ['
     await assert.rejects(() => run(yaml, step, {}, { getRepoVariable: failApi(500) }), /500/);
   });
 }
+test('backup renews the recorded state without changing the pending marker', async () => {
+  const step = 'Warn about unresolved apply';
+  const absent = failApi(404);
+  assert.deepEqual(await run(backup, step, {}, { getRepoVariable: absent, listRepoVariables: ok }), {});
+  const warned = await run(backup, step, {}, { getRepoVariable: get('222') });
+  assert.match(warned.warning, /marker is left intact/);
+  await assert.rejects(() => run(backup, step, {}, { getRepoVariable: absent, listRepoVariables: failApi(403) }), /403/);
+  await assert.rejects(() => run(backup, step, {}, { getRepoVariable: failApi(500) }), /500/);
+  const resolve = 'Resolve the run holding the state';
+  assert.deepEqual(await run(backup, resolve, {}, { getRepoVariable: get('333') }), { run_id: '333' });
+  await assert.rejects(() => run(backup, resolve, {}, { getRepoVariable: get('222') }), /already recorded/);
+  await assert.rejects(() => run(backup, resolve, {}, { getRepoVariable: get('bad') }), /valid run ID/);
+  await assert.rejects(() => run(backup, resolve, {}, { getRepoVariable: absent }), /404/);
+  let updates = [];
+  const publish = 'Point the run-id variable at this run';
+  const updateRepoVariable = async args => updates.push(args);
+  await run(backup, publish, { VARIABLE: 'TEST_STATE' }, { getRepoVariable: get('111'), updateRepoVariable });
+  assert.equal(updates.length, 1);
+  assert.equal(updates[0].name, 'TEST_STATE');
+  assert.equal(updates[0].value, '222');
+  await run(backup, publish, { VARIABLE: 'TEST_STATE' }, { getRepoVariable: get('333'), updateRepoVariable });
+  assert.equal(updates.length, 1);
+});
+test('plan explains that a marker may belong to an active run', async () => {
+  await assert.rejects(() => run(plan, 'Guard unresolved apply', {}, { getRepoVariable: get('333') }), /run 333.*still active.*Never clear/);
+});
 test('apply marks pending before mutation and cannot overwrite a prior marker', async () => {
   let written;
   await run(apply, 'Mark apply pending', {}, { createRepoVariable: async args => { written = args; } });
@@ -169,6 +195,29 @@ test('pending marker clears only after both pointer and marker match this run', 
   await assert.rejects(() => run(apply, step, {}, { getRepoVariable: markerOld, deleteRepoVariable }), /changed/);
   assert.deepEqual(deleted, []);
 });
+test('marker deletion retry accepts only verified readable absence', async () => {
+  const step = 'Clear reconciled apply marker';
+  let markerReads = 0;
+  const getRepoVariable = async args => {
+    if (args.name === 'TEST_STATE') return { data: { value: '222' } };
+    if (++markerReads === 1) return { data: { value: '222' } };
+    throw apiError(404);
+  };
+  await run(apply, step, {}, { getRepoVariable, deleteRepoVariable: failApi(404), listRepoVariables: ok });
+  assert.equal(markerReads, 2);
+  await assert.rejects(() => run(apply, step, {}, { getRepoVariable: get('222'), deleteRepoVariable: failApi(404), listRepoVariables: ok }), /still exists/);
+  await assert.rejects(() => run(apply, step, {}, { getRepoVariable: get('222'), deleteRepoVariable: failApi(404), listRepoVariables: failApi(403) }), /403/);
+});
+test('failure alert distinguishes blocked apply and early cancellation', async () => {
+  const issues = [];
+  const api = { listForRepo: async () => ({ data: [] }), create: async item => issues.push(item) };
+  await run(apply, 'Notify on failure', { WORKING_DIRECTORY: 'infra/test', PENDING_VARIABLE: 'TEST_STATE', PENDING_RUN_ID: '333', APPLY_OUTCOME: 'skipped', MARK_PENDING: 'skipped' }, {}, api);
+  assert.match(issues[0].body, /blocked before mutation/);
+  assert.match(issues[0].body, /inspect run 333.*TEST_STATE_PENDING_APPLY/);
+  await run(apply, 'Notify on failure', { WORKING_DIRECTORY: 'infra/test', PENDING_VARIABLE: 'TEST_STATE', APPLY_OUTCOME: 'skipped', MARK_PENDING: 'success', CLEAR_PENDING: 'skipped' }, {}, api);
+  assert.match(issues[1].body, /did not start/);
+  assert.match(issues[1].body, /inspect run 222.*TEST_STATE_PENDING_APPLY/);
+});
 test('workflow ordering and state-publication gates fail closed', () => {
   assert.equal((seed.match(/      expected_recovery_source:/g) || []).length, 2);
   assert.match(seed, /if: steps\.source\.outputs\.download_run_id != ''/);
@@ -176,10 +225,12 @@ test('workflow ordering and state-publication gates fail closed', () => {
   assert.ok(apply.indexOf('      - name: Require a new state artifact') < apply.indexOf('      - name: Tofu Apply'));
   assert.match(apply, /run-id: \$\{\{ steps\.source\.outputs\.run_id \}\}/);
   assert.match(apply, /if: always\(\) && steps\.encrypted_state\.outcome == 'success'/);
-  assert.match(apply, /if: always\(\) && steps\.upload\.outcome == 'success'/);
+  assert.match(apply, /if: always\(\) && steps\.apply\.outcome == 'success' && steps\.upload\.outcome == 'success'/);
   assert.ok(apply.indexOf('      - name: Mark apply pending') < apply.indexOf('      - name: Tofu Apply'));
-  assert.match(apply, /if: always\(\) && steps\.publish_pointer\.outcome == 'success'/);
-  assert.match(apply, /if: success\(\) && steps\.apply\.outcome == 'success' && steps\.publish_pointer\.outcome == 'success' && steps\.clear_pending\.outcome == 'success'/);
+  assert.match(apply, /if: always\(\) && steps\.apply\.outcome == 'success' && steps\.publish_pointer\.outcome == 'success'/);
+  assert.match(apply, /if: always\(\) && steps\.apply\.outcome == 'success' && steps\.publish_pointer\.outcome == 'success' && steps\.clear_pending\.outcome == 'success'/);
+  assert.match(apply, /contains\(fromJSON\('\["success", "failure", "cancelled"\]'\), steps\.mark_pending\.outcome\) && steps\.clear_pending\.outcome != 'success'/);
+  assert.equal((workflow('test-state-workflows').match(/terraform-plan\.yml/g) || []).length, 2);
   assert.match(apply, /steps\.artifact_guard\.outputs\.artifact_exists != 'true'/);
 
   for (const yaml of [seed, apply, backup]) {

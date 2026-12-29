@@ -55,10 +55,10 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      # An earlier apply may have mutated remote resources before its
-      # encrypted state could be published. Refuse stale-state operations
-      # until an owner has reconciled the recorded state and marker.
-      - name: Guard unresolved apply
+      # Renewal copies the recorded encrypted artifact, without mutating
+      # remote resources or clearing any pending marker. Keep the lease
+      # alive during owner reconciliation.
+      - name: Warn about unresolved apply
         id: pending_guard
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
@@ -75,7 +75,7 @@ jobs:
               await github.rest.actions.listRepoVariables({ ...repo, per_page: 1 });
               return;
             }
-            throw new Error(`${name} indicates an unresolved apply. Reconcile the state and clear the marker only after owner verification.`);
+            core.warning(`${name} indicates an unresolved apply. Renewing only the recorded state; the marker is left intact.`);
 
       - name: Require a new state artifact
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
@@ -95,17 +95,22 @@ jobs:
 
       - name: Resolve the run holding the state
         id: source
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
-          RUN_ID: ${{ vars[inputs.state_run_id_variable] }}
-          VARIABLE: ${{ inputs.state_run_id_variable }}
-          LABEL: ${{ inputs.module_label }}
-        run: |
-          set -euo pipefail
-          if [ -z "${RUN_ID}" ]; then
-            echo "::error::${VARIABLE} is unset, so there is no state to back up${LABEL:+ for ${LABEL}}. Run the apply, or seed the state first."
-            exit 1
-          fi
-          echo "run_id=${RUN_ID}" >> "$GITHUB_OUTPUT"
+          STATE_RUN_ID_VARIABLE: ${{ inputs.state_run_id_variable }}
+        with:
+          github-token: ${{ secrets.TF_TOKEN_GITHUB }}
+          script: |
+            const name = process.env.STATE_RUN_ID_VARIABLE;
+            const repo = { owner: context.repo.owner, repo: context.repo.repo };
+            const { data } = await github.rest.actions.getRepoVariable({ ...repo, name });
+            if (typeof data.value !== 'string' || !/^[1-9][0-9]*$/.test(data.value)) {
+              throw new Error(`${name} does not contain a valid run ID; refusing to renew unknown state.`);
+            }
+            if (data.value === String(context.runId)) {
+              throw new Error('This run already recorded state. Start a fresh backup run.');
+            }
+            core.setOutput('run_id', data.value);
 
       - name: Download state artifact
         id: artifact
