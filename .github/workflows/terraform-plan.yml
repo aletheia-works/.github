@@ -32,7 +32,7 @@ on:
       # Keep declarations optional for existing inherited callers and for
       # conditionally skipped jobs. Preserve the existing runtime checks.
       TF_TOKEN_GITHUB:
-        description: "GitHub token for the OpenTofu operations."
+        description: "GitHub token with repository variables:read and permissions to read resources managed by the OpenTofu providers."
         required: false
       TF_STATE_PASSPHRASE:
         description: "Passphrase for encrypted OpenTofu state."

@@ -4,7 +4,7 @@ name: Terraform Apply
 # persists the post-apply state as a GitHub Actions artifact, and
 # auto-files / auto-closes a tracking issue on failure.
 #
-# Caller example (vivarium/.github/workflows/terraform-apply.yml):
+# Example named caller for a repository using infra/github:
 #
 #   jobs:
 #     apply:
@@ -71,7 +71,7 @@ on:
       # environment-gated applies. A same-named job environment secret takes
       # precedence; preserve the existing runtime checks.
       TF_TOKEN_GITHUB:
-        description: "GitHub token for the OpenTofu operations."
+        description: "GitHub token with repository variables:write (read, create, update, delete) and permissions to manage resources through the OpenTofu providers."
         required: false
       TF_STATE_PASSPHRASE:
         description: "Passphrase for encrypted OpenTofu state."
