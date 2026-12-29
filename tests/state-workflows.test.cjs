@@ -13,10 +13,13 @@ const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 
 // Execute the actual github-script source with mocked API calls. This
 // deliberately fails if a workflow step is renamed or its block is missing.
-function stepScript(yaml, name) {
+function stepBlock(yaml, name) {
   const start = yaml.indexOf('      - name: ' + name + '\n');
   assert.notEqual(start, -1, name);
-  const block = yaml.slice(start).split(/\n      - name: /)[0];
+  return yaml.slice(start).split(/\n      - name: /)[0];
+}
+function stepScript(yaml, name) {
+  const block = stepBlock(yaml, name);
   const marker = '          script: |\n';
   assert.ok(block.includes(marker), name);
   const lines = block.split(marker)[1].split('\n');
@@ -148,17 +151,26 @@ for (const [name, yaml] of [['seed', seed], ['apply', apply], ['plan', plan]]) {
 }
 test('backup renews the recorded state without changing the pending marker', async () => {
   const step = 'Warn about unresolved apply';
-  const absent = failApi(404);
+  const named = (name, fn) => async args => {
+    assert.equal(args.name, name);
+    return fn(args);
+  };
+  const pending = fn => named('TEST_STATE_PENDING_APPLY', fn);
+  const pointer = fn => named('TEST_STATE', fn);
+  const absent = pending(failApi(404));
   assert.deepEqual(await run(backup, step, {}, { getRepoVariable: absent, listRepoVariables: ok }), {});
-  const warned = await run(backup, step, {}, { getRepoVariable: get('222') });
-  assert.match(warned.warning, /marker is left intact/);
+  const warned = await run(backup, step, {}, { getRepoVariable: pending(get('222')) });
+  assert.equal(warned.pending, 'true');
+  assert.match(warned.warning, /marker is left intact.*expires after at most 90 days.*not renewed.*disable and drain/);
   await assert.rejects(() => run(backup, step, {}, { getRepoVariable: absent, listRepoVariables: failApi(403) }), /403/);
   await assert.rejects(() => run(backup, step, {}, { getRepoVariable: failApi(500) }), /500/);
   const resolve = 'Resolve the run holding the state';
-  assert.deepEqual(await run(backup, resolve, {}, { getRepoVariable: get('333') }), { run_id: '333' });
-  await assert.rejects(() => run(backup, resolve, {}, { getRepoVariable: get('222') }), /already recorded/);
-  await assert.rejects(() => run(backup, resolve, {}, { getRepoVariable: get('bad') }), /valid run ID/);
-  await assert.rejects(() => run(backup, resolve, {}, { getRepoVariable: absent }), /404/);
+  assert.deepEqual(await run(backup, resolve, {}, { getRepoVariable: pointer(get('333')) }), { run_id: '333' });
+  await assert.rejects(() => run(backup, resolve, {}, { getRepoVariable: pointer(get('222')) }), /already recorded/);
+  await assert.rejects(() => run(backup, resolve, {}, { getRepoVariable: pointer(get('bad')) }), /valid run ID/);
+  await assert.rejects(() => run(backup, resolve, {}, { getRepoVariable: pointer(failApi(404)), listRepoVariables: ok }), /TEST_STATE is unset.*Reconcile any pending apply first/);
+  await assert.rejects(() => run(backup, resolve, {}, { getRepoVariable: pointer(failApi(404)), listRepoVariables: failApi(403) }), /403/);
+  await assert.rejects(() => run(backup, resolve, {}, { getRepoVariable: pointer(failApi(500)) }), /500/);
   let updates = [];
   const publish = 'Point the run-id variable at this run';
   const updateRepoVariable = async args => updates.push(args);
@@ -168,6 +180,29 @@ test('backup renews the recorded state without changing the pending marker', asy
   assert.equal(updates[0].value, '222');
   await run(backup, publish, { VARIABLE: 'TEST_STATE' }, { getRepoVariable: get('333'), updateRepoVariable });
   assert.equal(updates.length, 1);
+});
+test('backup recovery advice does not recommend empty-state seed while an apply is pending', () => {
+  const body = stepBlock(backup, 'Report the missing artifact and stop')
+    .split('        run: |\n')[1].split('\n')
+    .filter(line => line.startsWith('          '))
+    .map(line => line.slice(10)).join('\n');
+  assert.ok(body);
+  for (const pending of ['true', '']) {
+    const result = spawnSync('bash', ['-s'], {
+      input: body,
+      encoding: 'utf8',
+      env: { ...process.env, ARTIFACT: 'test-artifact', RUN_ID: '111',
+        LABEL: '', MODULE_DIR: 'infra/test', PENDING_APPLY: pending },
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 1);
+    if (pending) {
+      assert.match(result.stdout, /Reconcile the marker first/);
+      assert.doesNotMatch(result.stdout, /start_from_empty_state=true/);
+    } else {
+      assert.match(result.stdout, /Retry if transient.*If confirmed lost.*start_from_empty_state=true/);
+    }
+  }
 });
 test('plan explains that a marker may belong to an active run', async () => {
   await assert.rejects(() => run(plan, 'Guard unresolved apply', {}, { getRepoVariable: get('333') }), /run 333.*still active.*Never clear/);
@@ -217,6 +252,12 @@ test('failure alert distinguishes blocked apply and early cancellation', async (
   await run(apply, 'Notify on failure', { WORKING_DIRECTORY: 'infra/test', PENDING_VARIABLE: 'TEST_STATE', APPLY_OUTCOME: 'skipped', MARK_PENDING: 'success', CLEAR_PENDING: 'skipped' }, {}, api);
   assert.match(issues[1].body, /did not start/);
   assert.match(issues[1].body, /inspect run 222.*TEST_STATE_PENDING_APPLY/);
+  for (const [index, markOutcome] of ['failure', 'cancelled'].entries()) {
+    await run(apply, 'Notify on failure', { WORKING_DIRECTORY: 'infra/test', PENDING_VARIABLE: 'TEST_STATE', APPLY_OUTCOME: 'skipped', MARK_PENDING: markOutcome, CLEAR_PENDING: 'skipped' }, {}, api);
+    const body = issues[2 + index].body;
+    assert.match(body, /TEST_STATE_PENDING_APPLY.*did not complete.*apply did not start.*token permissions or API errors.*verify whether the marker exists/);
+    assert.doesNotMatch(body, /owner must inspect run .*reconcile state before clearing/);
+  }
 });
 test('workflow ordering and state-publication gates fail closed', () => {
   assert.equal((seed.match(/      expected_recovery_source:/g) || []).length, 2);
@@ -227,8 +268,11 @@ test('workflow ordering and state-publication gates fail closed', () => {
   assert.match(apply, /if: always\(\) && steps\.encrypted_state\.outcome == 'success'/);
   assert.match(apply, /if: always\(\) && steps\.apply\.outcome == 'success' && steps\.upload\.outcome == 'success'/);
   assert.ok(apply.indexOf('      - name: Mark apply pending') < apply.indexOf('      - name: Tofu Apply'));
-  assert.match(apply, /if: always\(\) && steps\.apply\.outcome == 'success' && steps\.publish_pointer\.outcome == 'success'/);
-  assert.match(apply, /if: always\(\) && steps\.apply\.outcome == 'success' && steps\.publish_pointer\.outcome == 'success' && steps\.clear_pending\.outcome == 'success'/);
+  assert.match(stepBlock(apply, 'Clear reconciled apply marker'), /^        if: always\(\) && steps\.apply\.outcome == 'success' && steps\.publish_pointer\.outcome == 'success'$/m);
+  assert.match(stepBlock(apply, 'Auto-close resolved failure issue'), /^        if: always\(\) && steps\.apply\.outcome == 'success' && steps\.publish_pointer\.outcome == 'success' && steps\.clear_pending\.outcome == 'success'$/m);
+  const lost = stepBlock(backup, 'Report the missing artifact and stop');
+  assert.match(lost, /PENDING_APPLY: \$\{\{ steps\.pending_guard\.outputs\.pending \}\}/);
+  assert.match(lost, /if \[ "\$PENDING_APPLY" = true \]; then[\s\S]*?Reconcile the marker first[\s\S]*?exit 1\n +fi/);
   assert.match(apply, /contains\(fromJSON\('\["success", "failure", "cancelled"\]'\), steps\.mark_pending\.outcome\) && steps\.clear_pending\.outcome != 'success'/);
   assert.equal((workflow('test-state-workflows').match(/terraform-plan\.yml/g) || []).length, 2);
   assert.match(apply, /steps\.artifact_guard\.outputs\.artifact_exists != 'true'/);

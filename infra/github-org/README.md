@@ -44,7 +44,8 @@ workflow_call`). Each consumer repo calls them through a thin wrapper.
 | `.github/workflows/org-terraform-apply.yml` | Thin caller for this repo's `infra/github-org/` |
 | `.github/workflows/org-terraform-autofix.yml` | Thin caller — runs `terraform-autofix` against `infra/github-org/` |
 | `.github/workflows/seed-state.yml` | `workflow_dispatch` — one-off state bootstrap / recovery via `tofu import` |
-| `.github/workflows/terraform-state-backup.yml` | Weekly + post-apply renewal of the encrypted state artifact |
+| `.github/workflows/terraform-state-backup.yml` | Reusable — encrypted state artifact renewal |
+| `.github/workflows/org-terraform-state-backup.yml` | Thin caller — weekly and post-apply renewal of this module's recorded encrypted state artifact |
 
 ### Why reusable workflows, and does OpenTofu care?
 
@@ -162,26 +163,54 @@ first apply with no state file, retains its marker for owner inspection.
 An available encrypted partial artifact is retained but does not replace
 the recorded pointer. Seed, apply and plan refuse to proceed while the
 marker exists. Backup can continue renewing the recorded artifact without
-clearing the marker; its retention still depends on successful renewal.
+clearing the marker, but does not renew the interrupted run's partial
+artifact. That artifact expires after at most 90 days; reconcile before
+its expiry, or preserve an encrypted copy in owner-approved restricted
+storage with the key managed separately.
 
-Before attempting recovery, an owner must disable this module's apply
-caller in the Actions UI and verify that no apply or seed is running or
-queued. Wait for any active backup to finish before editing the pointer;
-temporarily disable its caller if needed. Inspect the run named in the
-marker and the live resources. If its encrypted artifact is usable, verify
-its provenance and contents privately before updating the pointer. If
-the apply never mutated resources, the existing pointer (or absence of
-one before initial bootstrap) may still be correct. Otherwise reconstruct
-state by importing live resources using the seed workflow: only with
-automated apply disabled and no concurrent state operations, clear the
-marker when ready to start the reviewed recovery imports. Never clear it
-merely to retry an uncertain run. Confirm all imports and inspect a clean
-plan privately before re-enabling apply and backup. Preserve all available
-artifacts; recover the passphrase or perform an explicitly reviewed
-migration rather than discarding state because its key is unavailable.
+Before editing either repository variable, an owner must disable both
+`org-terraform-apply.yml` and `org-terraform-state-backup.yml` in the Actions
+UI, then verify no apply, backup or seed run for this module is running
+or queued. Do not dispatch a concurrent seed or make concurrent manual
+state edits. GitHub's variable-update API does not provide an atomic
+compare-and-swap; disabling and draining both callers is required, not
+optional, even if no backup is currently running. Keep them disabled
+throughout reconciliation.
 
-The plan workflow requires its GitHub token to read repository variables
-in addition to the provider's API permissions. It does not write state.
+Inspect the run named in the marker and the live resources. If its
+encrypted artifact is usable, verify its provenance and contents privately
+before moving the pointer to that artifact. If the apply never mutated
+resources, verify that the recorded pointer (or its absence before initial
+bootstrap) is still correct. Otherwise reconcile missing state entries
+by importing live resources with the seed workflow. Seed imports only
+addresses not already managed; if a resource was recreated under a new ID
+at an address already in state, stop and arrange an explicitly reviewed
+state migration in GitHub Actions before importing. Seed cannot remove or
+replace a managed address; do not delete an available artifact or force
+empty-state recovery as a workaround.
+
+Once the owner has established the correct source in every case, clear
+the marker only when ready to run any reviewed recovery imports or, if
+no imports are needed, the verification plan. Keep apply and backup
+disabled; never clear the marker merely to retry an uncertain run. If any
+recovery import fails, stop and reconcile again before continuing.
+
+After recovery, open a temporary verification PR from current main
+with a documentation-only change under this module's directory (leave
+the OpenTofu configuration unchanged). Review the resulting Actions
+plan for only expected remaining changes, not necessarily zero changes.
+Do not merge this verification PR. The regular plan workflow publishes
+its output in the public PR and Actions logs; if confidential plan output
+is needed, stop and arrange a separately reviewed private recovery route
+rather than expose it. Do not run a local plan or apply. If the result is
+unexpected or stale, stop and investigate. Otherwise close the temporary
+PR, re-enable the backup and apply callers, and dispatch a fresh apply
+only if appropriate. Preserve all available artifacts; recover the
+passphrase or use a reviewed migration rather than discarding state
+because its key is unavailable.
+
+The plan workflow requires the `TF_TOKEN_GITHUB` secret to read repository
+variables in addition to the provider's API permissions. It does not write state.
 
 ## File layout
 

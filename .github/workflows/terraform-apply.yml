@@ -419,7 +419,11 @@ jobs:
             const summary = blocked ? 'Apply blocked before mutation by an earlier unresolved apply.' :
               process.env.APPLY_OUTCOME === 'success' ? 'Apply completed, but state publication or marker clearing did not finish.' :
               process.env.APPLY_OUTCOME === 'skipped' ? 'Apply did not start.' : 'Apply failed or was interrupted.';
-            const recovery = unresolved ? ['', `An owner must inspect run ${pendingRun} and reconcile state before clearing repository variable \`${process.env.PENDING_VARIABLE}_PENDING_APPLY\`. Follow the Interrupted apply section in the module README.`] : [];
+            const markerUnconfirmed = !blocked && ['failure', 'cancelled'].includes(process.env.MARK_PENDING);
+            const recovery = !unresolved ? [] : markerUnconfirmed ? [
+              '',
+              `The attempt to create repository variable \`${process.env.PENDING_VARIABLE}_PENDING_APPLY\` did not complete; apply did not start. Inspect run ${pendingRun}, including token permissions or API errors, and verify whether the marker exists. If it exists, reconcile it as described in the Interrupted apply section of the module README. Never clear an unverified marker.`,
+            ] : ['', `An owner must inspect run ${pendingRun} and reconcile state before clearing repository variable \`${process.env.PENDING_VARIABLE}_PENDING_APPLY\`. Follow the Interrupted apply section in the module README.`];
             const runUrl = `https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
             const labels = JSON.parse(process.env.FAILURE_ISSUE_LABELS || '[]');
             const issueType = process.env.FAILURE_ISSUE_TYPE || '';

@@ -75,7 +75,8 @@ jobs:
               await github.rest.actions.listRepoVariables({ ...repo, per_page: 1 });
               return;
             }
-            core.warning(`${name} indicates an unresolved apply. Renewing only the recorded state; the marker is left intact.`);
+            core.setOutput('pending', 'true');
+            core.warning(`${name} indicates an unresolved apply. Renewing only the recorded state; the marker is left intact. Any partial artifact in the interrupted run expires after at most 90 days and is not renewed here. Inspect and reconcile before expiry; disable and drain apply and backup workflows before editing the pointer.`);
 
       - name: Require a new state artifact
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
@@ -103,7 +104,14 @@ jobs:
           script: |
             const name = process.env.STATE_RUN_ID_VARIABLE;
             const repo = { owner: context.repo.owner, repo: context.repo.repo };
-            const { data } = await github.rest.actions.getRepoVariable({ ...repo, name });
+            let data;
+            try {
+              ({ data } = await github.rest.actions.getRepoVariable({ ...repo, name }));
+            } catch (e) {
+              if (e.status !== 404) throw e;
+              await github.rest.actions.listRepoVariables({ ...repo, per_page: 1 });
+              throw new Error(`${name} is unset; no recorded state can be renewed. Reconcile any pending apply first. If this is a new module, bootstrap it with Seed Terraform State or its initial apply.`);
+            }
             if (typeof data.value !== 'string' || !/^[1-9][0-9]*$/.test(data.value)) {
               throw new Error(`${name} does not contain a valid run ID; refusing to renew unknown state.`);
             }
@@ -129,7 +137,12 @@ jobs:
           RUN_ID: ${{ steps.source.outputs.run_id }}
           LABEL: ${{ inputs.module_label }}
           MODULE_DIR: ${{ inputs.working_directory }}
+          PENDING_APPLY: ${{ steps.pending_guard.outputs.pending }}
         run: |
+          if [ "$PENDING_APPLY" = true ]; then
+            echo "::error::An apply is unresolved. Disable and drain the apply and backup callers before editing the pointer, and inspect the interrupted run for a usable encrypted artifact. Reconcile the marker first; do not start empty-state recovery just because the recorded artifact is unavailable."
+            exit 1
+          fi
           echo "::error::The ${ARTIFACT} artifact for run ${RUN_ID} could not be downloaded, so this run cannot renew it${LABEL:+ for ${LABEL}}. Retry if transient. If confirmed lost, rebuild the state of ${MODULE_DIR} by importing the live resources with the Seed Terraform State workflow, using start_from_empty_state=true and expected_recovery_source equal to the current run-id repository variable only for the first import. Disable both recovery inputs afterward; then start a fresh backup run."
           exit 1
 
@@ -163,6 +176,9 @@ jobs:
           overwrite: false
           if-no-files-found: error
 
+      # GitHub's repository variable update is not compare-and-swap. The
+      # owner must disable both callers and drain queued/running state
+      # operations before any manual pointer edit (see module README).
       - name: Point the run-id variable at this run
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:

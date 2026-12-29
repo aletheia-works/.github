@@ -38,8 +38,10 @@ permissions:
 # and backup share: GitHub keeps one pending run per group, and a plan
 # queued there would cancel an apply already waiting its turn. A newer
 # plan for the same PR supersedes the older one. If it encounters an
-# active or unresolved apply marker, it stops instead of using stale state;
+# active or unresolved apply marker at its initial guard, it stops;
 # retry once the active apply has finished and its marker is cleared.
+# An apply that starts after that guard can still overlap the plan; it
+# may read state from before the apply and produce a stale result.
 concurrency:
   group: ${{ inputs.state_artifact_name }}-plan-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true

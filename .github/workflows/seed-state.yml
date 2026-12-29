@@ -8,9 +8,10 @@ name: Seed Terraform State (import mode)
 # - When tofu apply fails partway through, resources it never reached
 #   stay live in GitHub but absent from state. The next apply tries to
 #   create them again and 422s on the uniqueness check.
-# - terraform-apply.yml already ships the partial state forward (since
-#   the propagate-partial-state fix), so the *next* apply picks up the
-#   state for resources the failing run had already created.
+# - terraform-apply.yml retains any encrypted partial artifact from a
+#   failing run separately, and its pending marker blocks apply, plan
+#   and seed until the owner has reconciled the recorded state. See the
+#   module README before dispatching recovery imports.
 # - But when the very first create call gets rejected — typical 422 on
 #   a name collision after a stale state restore, or when a resource
 #   was previously hand-created — there is no partial state to ship,
