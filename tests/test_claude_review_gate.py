@@ -1,6 +1,7 @@
 """Exercise the actual inline review scripts without Claude or GitHub credentials."""
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -61,8 +62,8 @@ class GateTest(unittest.TestCase):
     def assert_quota(self, messages, **env):
         run = self.classify(messages, **env)
         self.assertEqual(0, run.returncode, run.stderr)
-        self.assertEqual("post=false\n", self.output.read_text())
-        self.assertIn("No review was posted", self.summary.read_text())
+        self.assertEqual("mode=quota\n", self.output.read_text())
+        self.assertIn("Claude review skipped", self.summary.read_text())
         self.assertIn("::warning::", run.stdout)
         self.assertNotIn("claude-review head=", run.stdout + self.summary.read_text())
 
@@ -70,12 +71,11 @@ class GateTest(unittest.TestCase):
         run = self.classify(messages, **env)
         self.assertNotEqual(0, run.returncode, run.stdout)
         self.assertFalse(self.output.exists())
-        self.assertFalse(self.summary.exists())
 
     def test_completed_review(self):
         run = self.classify([result()], conclusion="success")
         self.assertEqual(0, run.returncode, run.stderr)
-        self.assertEqual("post=true\n", self.output.read_text())
+        self.assertEqual("mode=review\n", self.output.read_text())
         self.assertFalse(self.summary.exists())
 
     def test_terminal_http_429(self):
@@ -124,6 +124,7 @@ class GateTest(unittest.TestCase):
         self.execution.write_text("synthetic-private-text", encoding="utf-8")
         run = self.classify(None)
         self.assertNotEqual(0, run.returncode)
+        self.assertIn("Claude review execution data could not be read", run.stderr)
         self.assertNotIn("synthetic-private-text", run.stdout + run.stderr)
         self.assertFalse(self.output.exists())
 
@@ -131,13 +132,61 @@ class GateTest(unittest.TestCase):
         self.assert_failure([assistant(error="rate_limit")])
 
     def test_non_api_failure(self):
-        self.assert_failure([error(429, subtype="error_during_execution")])
+        run = self.classify([error(429, subtype="error_during_execution")])
+        self.assertNotEqual(0, run.returncode)
+        self.assertIn("non-success terminal result", run.stderr)
+        self.assertFalse(self.output.exists())
 
     def test_cancelled_action(self):
         self.assert_failure([error(429)], outcome="cancelled", conclusion="failure")
 
     def test_success_result_but_action_failed(self):
-        self.assert_failure([result()], outcome="failure", conclusion="success")
+        run = self.classify([result()], outcome="failure", conclusion="success")
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual("mode=review_failed\n", self.output.read_text())
+
+    def test_failed_action_conclusion_with_successful_result(self):
+        run = self.classify([result()], outcome="success", conclusion="failure")
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual("mode=review_failed\n", self.output.read_text())
+
+    def test_action_failure_with_success_conclusion_cannot_soft_pass(self):
+        self.assert_failure([error(429)], outcome="failure", conclusion="success")
+
+    def test_assistant_agent_id_rejected(self):
+        self.assert_failure([assistant(error="rate_limit", agent_id="subagent"), error()])
+
+    def test_assistant_without_parent_field_rejected(self):
+        message = assistant(error="rate_limit")
+        del message["parent_tool_use_id"]
+        self.assert_failure([message, error()])
+
+    def test_result_requires_session_id(self):
+        self.assert_failure([error(429, session_id="")])
+
+    def test_symlink_rejected(self):
+        target = self.root / "target.json"
+        target.write_text(json.dumps([error(429)]), encoding="utf-8")
+        try:
+            self.execution.symlink_to(target)
+        except OSError:
+            self.skipTest("Symlinks unavailable on this system")
+        self.assert_failure(None)
+
+    def test_result_followed_by_other_message_is_not_terminal(self):
+        self.assert_failure([error(429), assistant()])
+        self.assert_failure([result(), assistant()], conclusion="success")
+
+    def test_failed_usage_is_numeric_and_redacted(self):
+        run = self.classify([error(500, duration_ms=120000, num_turns=7,
+                                   modelUsage={"private model name": {"inputTokens": 1234, "outputTokens": 456}},
+                                   total_cost_usd=1.25, permission_denials=[{"secret": "private denial"}],
+                                   result="private error text")])
+        self.assertNotEqual(0, run.returncode)
+        merged = run.stdout + run.stderr + self.summary.read_text()
+        for value in ("2.0 min", "1,234", "456", "$1.25", "Denied tool calls"):
+            self.assertIn(value, merged)
+        self.assertNotIn("private ", merged)
 
     def test_action_reports_success_but_result_failed(self):
         self.assert_failure([error(429)], conclusion="success")
@@ -145,7 +194,7 @@ class GateTest(unittest.TestCase):
     def test_missing_structured_review(self):
         self.assert_failure([{**result(), "structured_output": None}], conclusion="success")
 
-    def post(self, complete, returncode):
+    def post(self, complete, returncode, mode="review"):
         review = result()
         review["structured_output"]["complete"] = complete
         self.execution.write_text(json.dumps([review]), encoding="utf-8")
@@ -161,7 +210,7 @@ def fake_gh(args, **kwargs):
 subprocess.run = fake_gh
 """
         run = self.run_step(setup + script("Post the review"),
-                            SCOPE="full", NUMBER="1", HEAD="a" * 40, LAST="",
+                            SCOPE="full", NUMBER="1", HEAD="a" * 40, LAST="", MODE=mode,
                             GITHUB_REPOSITORY="example/example")
         return run, json.loads((self.root / "posted.json").read_text())
 
@@ -180,17 +229,71 @@ subprocess.run = fake_gh
         self.assertNotEqual(0, run.returncode)
         self.assertIn("This review is not complete", posted["body"])
         self.assertNotIn("claude-review head=", posted["body"])
+        self.assertIn("<!-- claude-review incomplete head=" + "a" * 40 + " -->", posted["body"])
+
+    def test_action_failure_posts_findings_but_stays_red(self):
+        run, posted = self.post(True, 0, "review_failed")
+        self.assertNotEqual(0, run.returncode)
+        self.assertIn("action failed", posted["body"])
+        self.assertIn("<!-- claude-review incomplete head=", posted["body"])
+        self.assertNotIn("claude-review head=", posted["body"])
+
+    def test_quota_posts_fixed_notice_without_marker(self):
+        run, posted = self.post(False, 0, "quota")
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual("a" * 40, posted["commit_id"])
+        self.assertIn("This commit was not reviewed", posted["body"])
+        self.assertEqual([], posted["comments"])
+        self.assertNotIn("<!-- claude-review", posted["body"])
+
+    def test_quota_notice_post_failure_stays_red(self):
+        run, _ = self.post(False, 1, "quota")
+        self.assertNotEqual(0, run.returncode)
+        self.assertIn("GitHub did not take the usage-limit notice", run.stderr)
+
+    def test_review_history_keeps_incomplete_bodies_not_their_heads(self):
+        # Run the actual jq filters used in the input step.
+        source = script("Write what the review reads")
+        collection = re.search(r"jq '(\[add // \[\].*?\])' > \"\$RUNNER_TEMP/reviews.json\"", source, re.S).group(1)
+        last = re.search(r"last=\"\$\(jq -r '([^']+)'", source).group(1)
+        earlier = "a" * 40
+        incomplete = "b" * 40
+        payload = [[{"user": {"login": "github-actions[bot]"},
+                     "body": f"Completed\n<!-- claude-review head={earlier} -->"},
+                    {"user": {"login": "github-actions[bot]"},
+                     "body": f"Important minor point\n<!-- claude-review incomplete head={incomplete} -->"},
+                    {"user": {"login": "github-actions[bot]"},
+                     "body": "Usage limit skipped"},
+                    {"user": {"login": "someone"},
+                     "body": f"<!-- claude-review head={incomplete} -->"}]]
+        import shutil
+        if not shutil.which("jq"):
+            self.skipTest("jq unavailable on this system")
+        collected = subprocess.run(["jq", collection], input=json.dumps(payload),
+                                   text=True, capture_output=True, check=True).stdout
+        self.assertEqual(2, len(json.loads(collected)))
+        self.assertIn("Important minor point", collected)
+        last_head = subprocess.run(["jq", "-r", last], input=collected,
+                                   text=True, capture_output=True, check=True).stdout.strip()
+        self.assertEqual(earlier, last_head)
 
     def test_existing_bot_draft_and_unchanged_head_filters(self):
-        # Job if is preserved, and all quota handling stays inside the eligible
-        # review job. An unchanged diff still skips installation and invocation.
-        self.assertIn("github.event.pull_request.draft == false", WORKFLOW)
-        self.assertIn("github.event.pull_request.user.login)", WORKFLOW)
-        self.assertIn("scope=none", WORKFLOW)
+        # Tie each assertion to its own job/step, not another similar step.
+        job = WORKFLOW.split("  review:\n", 1)[1].split("    runs-on:", 1)[0]
+        self.assertEqual(job.strip(), """if: >-
+      github.repository_owner == 'aletheia-works' &&
+      github.event.pull_request.draft == false &&
+      contains(fromJSON('["JamBalaya56562", "Marukome0743"]'), github.event.pull_request.user.login)""")
+        self.assertIn("scope=none", script("Write what the review reads"))
         for name in ("Install Claude Code", "Classify Claude review outcome"):
             step = WORKFLOW.split(f"      - name: {name}\n", 1)[1].split("\n      - ", 1)[0]
             self.assertIn("if: steps.input.outputs.scope != 'none'", step)
-        self.assertIn("if: steps.classify.outputs.post == 'true'", WORKFLOW)
+        action = WORKFLOW.split("      - uses: anthropics/claude-code-action@", 1)[1].split("\n      - ", 1)[0]
+        self.assertIn("id: claude", action)
+        self.assertIn("if: steps.input.outputs.scope != 'none'", action)
+        self.assertIn("continue-on-error: true", action)
+        post = WORKFLOW.split("      - name: Post the review\n", 1)[1]
+        self.assertIn("if: steps.classify.outputs.mode != ''", post)
         self.assertEqual(1, WORKFLOW.count("continue-on-error: true"))
 
 
