@@ -8,6 +8,7 @@ const workflow = name => readFileSync(join(__dirname, '..', '.github', 'workflow
 const seed = workflow('seed-state');
 const apply = workflow('terraform-apply');
 const backup = workflow('terraform-state-backup');
+const plan = workflow('terraform-plan');
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 
 // Execute the actual github-script source with mocked API calls. This
@@ -85,7 +86,7 @@ test('malformed recorded ID can be recovered only with exact confirmation', () =
 test('same-run recovery still cannot replace state', () =>
   rejectSource({ START_FROM_EMPTY_STATE: 'true', EXPECTED_RECOVERY_SOURCE: '222' }, { getRepoVariable: get('222') }, /already published/));
 
-for (const [name, yaml] of [['seed', seed], ['apply', apply]]) {
+for (const [name, yaml] of [['seed', seed], ['apply', apply], ['backup', backup]]) {
   test(name + ' requires a fresh artifact and propagates lookup errors', async () => {
     const step = 'Require a new state artifact';
     await run(yaml, step, {}, { listWorkflowRunArtifacts: async args => {
@@ -103,28 +104,71 @@ test('apply reads live source and refuses stale/invalid pointer conditions', asy
   await assert.rejects(() => run(apply, source, {}, { getRepoVariable: get('222') }), /already recorded/);
   await assert.rejects(() => run(apply, source, {}, { getRepoVariable: get('bad') }), /invalid/);
   await assert.rejects(() => run(apply, source, {}, { getRepoVariable: failApi(404) }), /not a readable/);
+  await assert.rejects(() => run(apply, source, { QUEUED_RUN_ID: '' }, { getRepoVariable: failApi(404), listRepoVariables: failApi(403) }), /403/);
 });
 
 for (const [name, yaml, step] of [
   ['seed', seed, 'Point run-id variable at this run'],
   ['apply', apply, 'Update latest apply run ID'],
 ]) {
-  test(name + ' updates the pointer only if it still matches the source', async () => {
+  test(name + ' updates only the correct pointer if it still matches the source', async () => {
     let calls = [];
-    const updateRepoVariable = async a => calls.push(['update', a.value]);
-    const createRepoVariable = async a => calls.push(['create', a.value]);
-    await run(yaml, step, {}, { getRepoVariable: get('111'), updateRepoVariable, createRepoVariable });
-    assert.deepEqual(calls, [['update', '222']]);
+    const updateRepoVariable = async a => calls.push(['update', a.name, a.value]);
+    const createRepoVariable = async a => calls.push(['create', a.name, a.value]);
+    const pointer = sourceGetter => async args => {
+      if (name === 'apply' && args.name === 'TEST_STATE_PENDING_APPLY') return { data: { value: '222' } };
+      assert.equal(args.name, 'TEST_STATE');
+      return sourceGetter(args);
+    };
+    await run(yaml, step, {}, { getRepoVariable: pointer(get('111')), updateRepoVariable, createRepoVariable });
+    assert.deepEqual(calls, [['update', 'TEST_STATE', '222']]);
     calls = [];
-    await run(yaml, step, { SOURCE_RUN_ID: '' }, { getRepoVariable: failApi(404), updateRepoVariable, createRepoVariable });
-    assert.deepEqual(calls, [['create', '222']]);
+    await run(yaml, step, { SOURCE_RUN_ID: '' }, { getRepoVariable: pointer(failApi(404)), updateRepoVariable, createRepoVariable });
+    assert.deepEqual(calls, [['create', 'TEST_STATE', '222']]);
     calls = [];
-    await assert.rejects(() => run(yaml, step, {}, { getRepoVariable: get('123'), updateRepoVariable, createRepoVariable }), /changed/);
-    await assert.rejects(() => run(yaml, step, {}, { getRepoVariable: failApi(404), updateRepoVariable, createRepoVariable }), /404/);
-    await assert.rejects(() => run(yaml, step, { SOURCE_RUN_ID: '' }, { getRepoVariable: failApi(404), createRepoVariable: failApi(500), updateRepoVariable }), /500/);
+    await assert.rejects(() => run(yaml, step, {}, { getRepoVariable: pointer(get('123')), updateRepoVariable, createRepoVariable }), /changed/);
+    await assert.rejects(() => run(yaml, step, {}, { getRepoVariable: pointer(failApi(404)), updateRepoVariable, createRepoVariable }), /404/);
+    await assert.rejects(() => run(yaml, step, { SOURCE_RUN_ID: '' }, { getRepoVariable: pointer(failApi(404)), createRepoVariable: failApi(500), updateRepoVariable }), /500/);
     assert.deepEqual(calls, []);
   });
 }
+
+for (const [name, yaml] of [['seed', seed], ['apply', apply], ['plan', plan], ['backup', backup]]) {
+  test(name + ' blocks unresolved applies and does not confuse permission denial with absence', async () => {
+    const step = 'Guard unresolved apply';
+    const absent = async args => {
+      assert.equal(args.name, 'TEST_STATE_PENDING_APPLY');
+      throw apiError(404);
+    };
+    await run(yaml, step, {}, { getRepoVariable: absent, listRepoVariables: ok });
+    await assert.rejects(() => run(yaml, step, {}, { getRepoVariable: get('222') }), /unresolved apply/);
+    await assert.rejects(() => run(yaml, step, {}, { getRepoVariable: absent, listRepoVariables: failApi(403) }), /403/);
+    await assert.rejects(() => run(yaml, step, {}, { getRepoVariable: failApi(500) }), /500/);
+  });
+}
+test('apply marks pending before mutation and cannot overwrite a prior marker', async () => {
+  let written;
+  await run(apply, 'Mark apply pending', {}, { createRepoVariable: async args => { written = args; } });
+  assert.equal(written.name, 'TEST_STATE_PENDING_APPLY');
+  assert.equal(written.value, '222');
+  await assert.rejects(() => run(apply, 'Mark apply pending', {}, { createRepoVariable: failApi(409) }), /409/);
+});
+test('apply cannot publish without owning its pending marker', async () => {
+  await assert.rejects(() => run(apply, 'Update latest apply run ID', {}, { getRepoVariable: get('333') }), /marker changed/);
+});
+test('pending marker clears only after both pointer and marker match this run', async () => {
+  const step = 'Clear reconciled apply marker';
+  let deleted = [];
+  const deleteRepoVariable = async args => deleted.push(args.name);
+  await run(apply, step, {}, { getRepoVariable: get('222'), deleteRepoVariable });
+  assert.deepEqual(deleted, ['TEST_STATE_PENDING_APPLY']);
+  deleted = [];
+  const pointerOld = async args => ({ data: { value: args.name === 'TEST_STATE' ? '111' : '222' } });
+  await assert.rejects(() => run(apply, step, {}, { getRepoVariable: pointerOld, deleteRepoVariable }), /changed/);
+  const markerOld = async args => ({ data: { value: args.name === 'TEST_STATE' ? '222' : '111' } });
+  await assert.rejects(() => run(apply, step, {}, { getRepoVariable: markerOld, deleteRepoVariable }), /changed/);
+  assert.deepEqual(deleted, []);
+});
 test('workflow ordering and state-publication gates fail closed', () => {
   assert.equal((seed.match(/      expected_recovery_source:/g) || []).length, 2);
   assert.match(seed, /if: steps\.source\.outputs\.download_run_id != ''/);
@@ -133,6 +177,11 @@ test('workflow ordering and state-publication gates fail closed', () => {
   assert.match(apply, /run-id: \$\{\{ steps\.source\.outputs\.run_id \}\}/);
   assert.match(apply, /if: always\(\) && steps\.encrypted_state\.outcome == 'success'/);
   assert.match(apply, /if: always\(\) && steps\.upload\.outcome == 'success'/);
+  assert.ok(apply.indexOf('      - name: Mark apply pending') < apply.indexOf('      - name: Tofu Apply'));
+  assert.match(apply, /if: always\(\) && steps\.publish_pointer\.outcome == 'success'/);
+  assert.match(apply, /if: success\(\) && steps\.apply\.outcome == 'success' && steps\.publish_pointer\.outcome == 'success' && steps\.clear_pending\.outcome == 'success'/);
+  assert.match(apply, /steps\.artifact_guard\.outputs\.artifact_exists != 'true'/);
+
   for (const yaml of [seed, apply, backup]) {
     assert.match(yaml, /overwrite: false/);
     assert.doesNotMatch(yaml, /overwrite: true/);

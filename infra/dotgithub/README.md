@@ -122,6 +122,24 @@ For confirmed state loss, set both recovery inputs as documented there,
 using this module's `LATEST_APPLY_RUN_ID_DOTGITHUB` value. Disable both
 after the first import.
 
+### Interrupted apply
+
+An apply creates a repository variable named after its run-ID pointer with
+the suffix `_PENDING_APPLY` immediately before mutating resources. It is
+cleared only after encrypted state is uploaded and the pointer is
+successfully recorded. If an apply is cancelled or state publication
+fails, seed, apply, plan and backup refuse to proceed while the marker
+exists. The last good artifact remains available.
+
+An owner must inspect the recorded apply run and reconcile its state
+before clearing the marker. If an encrypted state artifact exists for
+that run, verify its provenance and contents privately before updating
+the pointer. If it does not, reconstruct the state under controlled
+maintenance, without concurrent automated applies. Do not clear a marker
+merely to retry a run or delete a downloadable artifact because its key
+is unavailable. Preserve the last good state and recover the passphrase
+or perform an explicitly reviewed migration.
+
 ## File layout
 
 ```

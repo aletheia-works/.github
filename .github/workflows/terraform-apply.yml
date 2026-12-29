@@ -89,6 +89,28 @@ jobs:
         working-directory: ${{ inputs.working_directory }}
 
     steps:
+      # An earlier apply may have mutated remote resources before its
+      # encrypted state could be published. Refuse stale-state operations
+      # until an owner has reconciled the recorded state and marker.
+      - name: Guard unresolved apply
+        id: pending_guard
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          STATE_RUN_ID_VARIABLE: ${{ inputs.state_run_id_variable }}
+        with:
+          github-token: ${{ secrets.TF_TOKEN_GITHUB }}
+          script: |
+            const name = process.env.STATE_RUN_ID_VARIABLE + '_PENDING_APPLY';
+            const repo = { owner: context.repo.owner, repo: context.repo.repo };
+            try {
+              await github.rest.actions.getRepoVariable({ ...repo, name });
+            } catch (e) {
+              if (e.status !== 404) throw e;
+              await github.rest.actions.listRepoVariables({ ...repo, per_page: 1 });
+              return;
+            }
+            throw new Error(`${name} indicates an unresolved apply. Reconcile the state and clear the marker only after owner verification.`);
+
       # A reusable caller must use a fresh run for apply after seed. Do
       # not proceed with stale state or replace an artifact from an earlier
       # job/attempt under the same run ID.
@@ -106,6 +128,7 @@ jobs:
               name: process.env.STATE_ARTIFACT_NAME,
             });
             if (data.total_count !== 0) {
+              core.setOutput('artifact_exists', 'true');
               throw new Error('This run already has a state artifact. Start a fresh apply run; if a prior attempt did not record its state, verify its pointer before retrying.');
             }
 
@@ -169,7 +192,7 @@ jobs:
               const { data } = await github.rest.actions.getRepoVariable({ ...repo, name });
               runId = data.value;
               if (typeof runId !== 'string' || !/^[1-9][0-9]*$/.test(runId)) {
-                throw new Error('Recorded state run ID is invalid.');
+                throw new Error(`${name} has an invalid recorded run ID. Correct the variable, or use the explicitly confirmed seed recovery procedure.`);
               }
             } catch (e) {
               if (e.status !== 404) throw e;
@@ -203,7 +226,7 @@ jobs:
           ARTIFACT: ${{ inputs.state_artifact_name }}
           MODULE_DIR: ${{ inputs.working_directory }}
         run: |
-          echo "::error::${VARIABLE} points at run ${RUN_ID}, but its ${ARTIFACT} artifact could not be downloaded. Refusing to continue with an empty state. Retry if transient. If confirmed lost, start a new Seed Terraform State run with start_from_empty_state=true and expected_recovery_source equal to the current repository variable; disable both after the first import. Import every remaining resource in a fresh run."
+          echo "::error::${VARIABLE} points at run ${RUN_ID}, but its ${ARTIFACT} artifact could not be downloaded. Refusing to continue with an empty state. Retry if transient. If confirmed lost, rebuild ${MODULE_DIR} in a new Seed Terraform State run with start_from_empty_state=true and expected_recovery_source equal to the current repository variable; disable both after the first import. Import every remaining resource in a fresh run."
           exit 1
 
       - name: Tofu Init
@@ -213,6 +236,24 @@ jobs:
 
       - name: Tofu Validate
         run: tofu validate
+
+      # Record that a mutation is about to start. This marker survives a
+      # failed or cancelled upload/recording step, so the next run cannot
+      # silently operate on the last good (but potentially stale) state.
+      - name: Mark apply pending
+        id: mark_pending
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          STATE_RUN_ID_VARIABLE: ${{ inputs.state_run_id_variable }}
+        with:
+          github-token: ${{ secrets.TF_TOKEN_GITHUB }}
+          script: |
+            await github.rest.actions.createRepoVariable({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              name: process.env.STATE_RUN_ID_VARIABLE + '_PENDING_APPLY',
+              value: String(context.runId),
+            });
 
       - name: Tofu Apply
         id: apply
@@ -282,6 +323,13 @@ jobs:
             const name = process.env.STATE_RUN_ID_VARIABLE;
             const repo = { owner: context.repo.owner, repo: context.repo.repo };
             const expected = process.env.SOURCE_RUN_ID;
+            const { data: pending } = await github.rest.actions.getRepoVariable({
+              ...repo,
+              name: name + '_PENDING_APPLY',
+            });
+            if (pending.value !== String(context.runId)) {
+              throw new Error('Pending apply marker changed; refusing to advance the state pointer.');
+            }
             let current = '';
             try {
               const { data } = await github.rest.actions.getRepoVariable({ ...repo, name });
@@ -299,12 +347,36 @@ jobs:
               await github.rest.actions.createRepoVariable(variable);
             }
 
+      - name: Clear reconciled apply marker
+        id: clear_pending
+        if: always() && steps.publish_pointer.outcome == 'success'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          STATE_RUN_ID_VARIABLE: ${{ inputs.state_run_id_variable }}
+        with:
+          github-token: ${{ secrets.TF_TOKEN_GITHUB }}
+          script: |
+            const name = process.env.STATE_RUN_ID_VARIABLE;
+            const repo = { owner: context.repo.owner, repo: context.repo.repo };
+            const runId = String(context.runId);
+            const { data: pointer } = await github.rest.actions.getRepoVariable({ ...repo, name });
+            const { data: pending } = await github.rest.actions.getRepoVariable({ ...repo, name: name + '_PENDING_APPLY' });
+            if (pointer.value !== runId || pending.value !== runId) {
+              throw new Error('Recorded state or pending marker changed. Refusing to clear the marker.');
+            }
+            await github.rest.actions.deleteRepoVariable({ ...repo, name: name + '_PENDING_APPLY' });
+
       # Failure notifier with find-or-create semantics: a subsequent
       # failure comments on the existing open issue rather than filing a
       # new one per run. The hidden HTML marker distinguishes auto-filed
       # issues from human-filed ones that happen to share the label.
       - name: Notify on failure
-        if: always() && failure()
+        if: >-
+          always() && (steps.apply.outcome == 'failure' ||
+          steps.apply.outcome == 'cancelled' ||
+          steps.require_state.outcome == 'failure' ||
+          (steps.apply.outcome == 'success' && steps.clear_pending.outcome != 'success') ||
+          (failure() && steps.artifact_guard.outputs.artifact_exists != 'true'))
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
@@ -371,7 +443,7 @@ jobs:
       # Auto-close paired to "Notify on failure": when apply succeeds,
       # close any open auto-filed failure issue for this module.
       - name: Auto-close resolved failure issue
-        if: always() && steps.apply.outcome == 'success'
+        if: success() && steps.apply.outcome == 'success' && steps.publish_pointer.outcome == 'success' && steps.clear_pending.outcome == 'success'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
