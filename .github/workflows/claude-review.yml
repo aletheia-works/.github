@@ -164,6 +164,8 @@ jobs:
 
       - uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         id: claude
+        # Only the typed usage-limit classifier may turn a Claude failure green.
+        continue-on-error: true
         if: steps.input.outputs.scope != 'none'
         env:
           # The lead waits for its reviewers. In the background they could
@@ -385,8 +387,66 @@ jobs:
               be checked, with what the list for viewpoint 7 had no place for. The
               findings and the minor points stand apart from it.
 
+      - name: Classify Claude review outcome
+        id: classify
+        if: steps.input.outputs.scope != 'none'
+        env:
+          ACTION_OUTCOME: ${{ steps.claude.outcome }}
+          ACTION_CONCLUSION: ${{ steps.claude.outputs.conclusion }}
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+        shell: python3 -I {0}
+        run: |
+          import json, os, sys
+          from pathlib import Path
+
+          env = os.environ
+          # The pinned action writes this SDK stream even when its SDK throws,
+          # and exposes its path on failure when available. Accept only that
+          # file, never free-form model text, PR text, or raw error logs.
+          expected = Path(env["RUNNER_TEMP"]) / "claude-execution-output.json"
+          if not env["EXECUTION_FILE"] or Path(env["EXECUTION_FILE"]) != expected or expected.is_symlink():
+              sys.exit("Claude review did not provide the expected execution data")
+          try:
+              messages = json.loads(expected.read_text(encoding="utf-8"))
+          except (OSError, ValueError):
+              sys.exit("Claude review execution data could not be read")
+          if not isinstance(messages, list) or not messages or not all(isinstance(m, dict) for m in messages):
+              sys.exit("Claude review execution data is invalid")
+          result = messages[-1]
+          session = result.get("session_id")
+          if result.get("type") != "result" or result.get("subtype") != "success" or not isinstance(session, str) or not session:
+              sys.exit("Claude review did not produce a terminal API result")
+
+          outcome, conclusion = env["ACTION_OUTCOME"], env["ACTION_CONCLUSION"]
+          if outcome == "success" and conclusion == "success" and result.get("is_error") is False:
+              if not isinstance(result.get("structured_output"), dict):
+                  sys.exit("Claude review did not return structured findings")
+              post = True
+          elif (outcome == "failure" or (outcome == "success" and conclusion == "failure")) and conclusion != "success" and result.get("is_error") is True:
+              # SDKResultMessage.api_error_status is the final API status, and
+              # SDKAssistantMessage.error is a typed field, not assistant prose.
+              # A Claude subscription can report the latter without HTTP status.
+              # Never forgive a rate-limit warning, a subagent error, an earlier
+              # recovered error, or a different final HTTP error.
+              status = result.get("api_error_status")
+              last = next((m for m in reversed(messages[:-1]) if
+                           m.get("type") == "assistant" and m.get("session_id") == session and
+                           "parent_tool_use_id" in m and m["parent_tool_use_id"] is None and
+                           m.get("agent_id") is None), {})
+              quota = status == 429 or (status is None and last.get("error") == "rate_limit" and not last.get("aborted"))
+              if not quota:
+                  sys.exit("Claude review failed for a reason other than a confirmed usage limit")
+              print("::warning::Claude usage or rate limit reached; review not completed.")
+              with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+                  summary.write("\n### Claude review skipped\n\nClaude usage or rate limit reached. No review was posted.\n")
+              post = False
+          else:
+              sys.exit("Claude review action and terminal result did not report a successful review")
+          with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"post={str(post).lower()}\n")
+
       - name: Post the review
-        if: ${{ !cancelled() && steps.claude.outputs.execution_file != '' }}
+        if: steps.classify.outputs.post == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
@@ -506,7 +566,8 @@ jobs:
               for m in minor:
                   body += f"- `{flat(m['path'])}:{m['line']}` {clean(flat(m['text']))}\n"
               body += f"\n<details><summary>About this run</summary>\n\n{table}\n</details>\n"
-              body += f"\n<!-- claude-review head={env['HEAD']} -->"
+              if out["complete"]:
+                  body += f"\n<!-- claude-review head={env['HEAD']} -->"
               review = {"commit_id": env["HEAD"], "event": "COMMENT", "body": body, "comments": [
                   {"path": f["path"], "line": f["line"], "side": "RIGHT", "body": text_of(f)} for f in inline]}
               return subprocess.run(
@@ -517,3 +578,5 @@ jobs:
           rest = [f for f in kept if (f["path"], f["line"]) not in shown]
           if post(inline, rest) and (not inline or post([], kept)):
               sys.exit("GitHub did not take the review")
+          if not out["complete"]:
+              sys.exit("Claude review is incomplete; findings were posted without marking this head reviewed")
