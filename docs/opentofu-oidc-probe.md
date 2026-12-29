@@ -68,7 +68,8 @@ pass. Keep the existing encrypted state and credentials unchanged.
 
 ## Regression tests
 
-Run `bash tests/opentofu-oidc-probe.test.sh` with Bash, yq and jq. The test
-workflow uses fake GitHub CLI and OpenTofu executables, not real credentials
-or state. It parses the path-label configuration with yq and verifies the
-literal CI script glob using jq, including narrower and malformed fixtures.
+Run `bash tests/opentofu-oidc-probe.test.sh` with Bash, Mike Farah yq v4
+and jq 1.6 or later. The test workflow uses fake GitHub CLI and OpenTofu
+executables, not real credentials or state. It parses the path-label
+configuration with yq and verifies the literal CI script glob using jq,
+including mixed rules, narrower and malformed fixtures.

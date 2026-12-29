@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Exercise the real probe with fake gh and tofu, without credentials,
-# networking, production state, or actual provider calls.
+# Validate labeler configuration and exercise the probe with fake gh and tofu,
+# without credentials, networking, production state, or actual provider calls.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
@@ -12,29 +12,33 @@ export GH_TOKEN=synthetic-probe-token GITHUB_TOKEN=synthetic-probe-token
 export FIXTURE_TRACE="$tmp/trace"
 grep -Fq 'permission-organization-custom-org-roles: read' .github/workflows/opentofu-oidc-probe.yml
 
-# Parse YAML with yq but compare using jq's literal string equality:
-# mikefarah yq's == treats the right operand as a wildcard pattern.
+# Parse YAML with Mike Farah yq v4; compare literal strings using jq.
+# Optional iteration accommodates other valid labeler rule types.
+# Status 0 matches, 1 does not match, and 2 denotes a YAML parse failure.
 verify_labeler() {
-  yq -o=json '.' "$1" | jq -e 'any(.["scope: ci"][].["changed-files"][].["any-glob-to-any-file"][]; . == ".github/scripts/**")' >/dev/null
+  local json
+  json="$(yq -o=json '.' "$1")" || return 2
+  jq -e 'any(.["scope: ci"][]? | .["changed-files"][]? | .["any-glob-to-any-file"][]?; . == ".github/scripts/**")' <<< "$json" >/dev/null
 }
-if ! verify_labeler .github/labeler.yml; then
-  echo 'FAIL: scope: ci is missing the literal .github/scripts/** entry'
-  exit 1
-fi
-for narrowed in '.github/scripts/opentofu-oidc-probe.sh' '.github/scripts/*.sh' ''; do
-  # JSON is valid YAML; use an isolated fixture, not the real labeler file.
-  jq -n --arg glob "$narrowed" '{"scope: ci":[{"changed-files":[{"any-glob-to-any-file":[$glob]}]}]}' > "$tmp/labeler-narrowed.yml"
-  if verify_labeler "$tmp/labeler-narrowed.yml"; then
-    printf 'FAIL: accepted nonmatching labeler glob %s\n' "$narrowed"
+expect_labeler_status() {
+  local file="$1" expected="$2" actual=0
+  verify_labeler "$file" || actual=$?
+  if [ "$actual" -ne "$expected" ]; then
+    printf 'FAIL: labeler check for %s returned %s, expected %s\n' "$file" "$actual" "$expected"
     exit 1
   fi
+}
+expect_labeler_status .github/labeler.yml 0
+for glob in '.github/scripts/**' '.github/scripts/opentofu-oidc-probe.sh' '.github/scripts/*.sh' ''; do
+  # JSON is valid YAML. Include unrelated rules ahead of the candidate.
+  jq -n --arg glob "$glob" '{"scope: ci":[{"head-branch":["^ci/"]},{"changed-files":[{"any-glob-to-all-files":["docs/**"]},{"any-glob-to-any-file":[$glob]}]}]}' > "$tmp/labeler-glob.yml"
+  expected=1
+  if [ "$glob" = '.github/scripts/**' ]; then expected=0; fi
+  expect_labeler_status "$tmp/labeler-glob.yml" "$expected"
 done
 printf '%s\n' 'scope: ci: [' > "$tmp/labeler-malformed.yml"
-if verify_labeler "$tmp/labeler-malformed.yml" 2>/dev/null; then
-  echo 'FAIL: accepted malformed labeler YAML'
-  exit 1
-fi
-echo 'PASS: literal labeler glob, narrowed and malformed fixtures'
+expect_labeler_status "$tmp/labeler-malformed.yml" 2 2>/dev/null
+echo 'PASS: literal labeler glob, mixed rules, narrowed and malformed fixtures'
 
 cat > "$tmp/bin/gh" <<'EOF'
 #!/usr/bin/env bash
