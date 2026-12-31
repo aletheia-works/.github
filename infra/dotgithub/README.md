@@ -47,7 +47,7 @@ callers of the reusable workflows in `.github/workflows/`.
 State is shipped as the `terraform-state-dotgithub` artifact and the
 latest run id is tracked in the `LATEST_APPLY_RUN_ID_DOTGITHUB` repo
 variable. The reusable plan/apply/autofix logic itself lives in
-`terraform-plan.yml` / `terraform-apply.yml` / `terraform-autofix.yml`
+`terraform-plan.yml` / `terraform-apply-oidc.yml` / `terraform-autofix.yml`
 — see [`infra/github-org/README.md`](../github-org/README.md#why-reusable-workflows-and-does-opentofu-care)
 for the isolation rationale.
 
@@ -58,6 +58,16 @@ for the isolation rationale.
 Edit the `.tf` files on a branch and open a PR. CI runs `tofu plan` and
 posts the diff as a PR comment; merging to `main` triggers
 `tofu apply` automatically.
+
+**Initial OIDC verification:** the Apply caller temporarily requires an
+unchanged Plan (`require_no_changes: true`). Do not merge configuration
+changes while this guard is active. If a Plan detects drift, the run stops
+before the pending marker or resource mutation. Investigate the drift
+instead of retrying or bypassing the guard. Once the initial state publication
+and automatic backup are verified, restore normal mode in a separately
+reviewed PR before resuming ordinary configuration changes. If drift
+prevents that verification, follow the interrupted-apply recovery procedure
+below and coordinate the corrective change while state writers are disabled.
 
 Provider versions are pinned in the committed `.terraform.lock.hcl`.
 Dependabot uses the OpenTofu ecosystem to update provider constraints
@@ -246,6 +256,11 @@ After recovery, open a temporary verification PR from current main
 with a documentation-only change under this module's directory (leave
 the OpenTofu configuration unchanged). Review the resulting Actions
 plan for only expected remaining changes, not necessarily zero changes.
+If the initial OIDC no-change guard is still active and the reviewed Plan
+contains changes, do not dispatch Apply. Keep apply and backup disabled and
+drained while coordinating a separately reviewed corrective PR to restore
+normal mode, as described above for recovery blocked by main's configuration.
+Repeat verification from the new main before re-enabling either caller.
 Record the complete planned head shown in its PR plan comment. Before
 closing the temporary PR, check that it matches the current head using
 `gh pr view <PR> --json headRefOid --jq .headRefOid`. In a git checkout
@@ -281,7 +296,9 @@ the freeze. If main has changed, stop, disable and drain apply and
 backup again, and repeat
 verification with a new or updated PR based on current main; rerunning
 the old PR head is not sufficient. Dispatch a fresh apply only for
-reviewed unapplied changes and confirm its result. If no further apply
+reviewed unapplied changes and confirm its result; while the initial OIDC
+no-change guard is active, follow the blocked-recovery procedure above
+instead of dispatching a changed Plan. If no further apply
 is needed, an owner can close the corresponding apply-failure issue
 after confirming reconciliation and successful backup renewal.
 Preserve all available artifacts; recover the passphrase or use a reviewed
