@@ -99,11 +99,11 @@ go through the `seed-state.yml` dispatch workflow.
 
 Edit the `.tf` files on a branch and open a PR. CI runs `tofu plan` and
 posts the diff as a PR comment; merging to `main` triggers
-`tofu apply` automatically. During the initial OIDC proof, the Apply
-caller requires an unchanged Plan and refuses any changed Plan before
-mutation. The production Environment remains in use without routine
-manual approval. After the initial Apply and automatic encrypted backup
-are verified, enable normal changes in a separate reviewed PR.
+`tofu apply` automatically. The initial no-change OIDC Apply and its
+automatic encrypted backup were verified before enabling normal changes.
+The production Environment remains in use without routine manual
+approval. The Apply caller permits a changed Plan for reviewed main
+configuration, while retaining all state, scope and freshness guards.
 
 The organization provider uses a short-lived GitHub App token scoped to
 five repositories and explicit organization Administration write, Members
@@ -112,8 +112,7 @@ and Actions read permissions. A separate Variables token is confined to
 `.github`. Organization permissions themselves remain organization-wide. The saved
 Plan is checked to ensure each configured maintainer repository and
 each affected team repository is within the verified token scope before
-creating the pending marker. After the initial no-change proof and
-normal Apply are enabled, add a repository to both fixed token allowlists
+creating the pending marker. Add a repository to both fixed token allowlists
 (the shared Apply workflow's organization provider-token `repositories` and the script's expected
 scope) before or with its team grant. To remove a repository, first
 remove its grant from `maintainer_repositories` while retaining access
@@ -293,9 +292,9 @@ the freeze. If main has changed, stop, disable and drain apply and
 backup again, and repeat
 verification with a new or updated PR based on current main; rerunning
 the old PR head is not sufficient. Dispatch a fresh Apply only for reviewed unapplied changes and confirm
-its result. While the initial no-change gate is enabled, an Apply with
-remaining changes will fail before mutation; do not bypass this gate. If no further apply
-is needed, an owner can close the corresponding apply-failure issue
+its result. Do not dispatch an Apply when the expected changes have not
+been reviewed. If no further apply is needed, an owner can close the
+corresponding apply-failure issue
 after confirming reconciliation and successful backup renewal.
 Preserve all available artifacts; recover the passphrase or use a reviewed
 migration rather than discarding state because its key is unavailable.
