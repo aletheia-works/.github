@@ -664,14 +664,24 @@ test('OIDC reruns read the pending marker but cannot mint provider credentials o
   await check({ getRepoVariable: failApi(404), listRepoVariables: ok });
   assert.equal(observed.pending_run_id, undefined);
   await assert.rejects(() => check({ getRepoVariable: failApi(403) }), /403/);
+  await assert.rejects(() => check({ getRepoVariable: failApi(404), listRepoVariables: failApi(503) }), /503/);
+  assert.equal(observed.pending_run_id, undefined);
+  await assert.rejects(() => check({ getRepoVariable: get('invalid') }), /unresolved apply/);
+  assert.equal(observed.pending_run_id, 'unknown');
   await assert.rejects(() => check({ getRepoVariable: get('333') }), /unresolved apply/);
   assert.equal(observed.pending_run_id, '333');
   const notify = stepBlock(workflowText, 'Notify on failure');
-  assert.match(notify, /\(steps\.auth_guard\.outputs\.rerun == 'false' \|\| steps\.pending_guard\.outputs\.pending_run_id != ''\)/);
+  assert.match(notify, /\(\(steps\.auth_guard\.outputs\.rerun == 'true' && steps\.pending_guard\.outcome != 'success'\) \|\|\n\s+\(steps\.auth_guard\.outputs\.rerun == 'false' &&/);
+  assert.match(notify, /RERUN_MARKER_UNVERIFIED: \$\{\{ steps\.auth_guard\.outputs\.rerun == 'true' && steps\.pending_guard\.outcome != 'success' && steps\.pending_guard\.outputs\.pending_run_id == '' \}\}/);
   const issues = [];
   await run(workflowText, 'Notify on failure', { WORKING_DIRECTORY: 'infra/dotgithub', PENDING_VARIABLE: 'LATEST_APPLY_RUN_ID_DOTGITHUB', PENDING_RUN_ID: observed.pending_run_id, APPLY_OUTCOME: 'skipped', MARK_PENDING: 'skipped' }, {}, { listForRepo: async () => ({ data: [] }), create: async issue => issues.push(issue) });
   assert.match(issues[0].body, /blocked before mutation by an earlier unresolved apply/);
   assert.match(issues[0].body, /inspect run 333.*LATEST_APPLY_RUN_ID_DOTGITHUB_PENDING_APPLY/);
+  await run(workflowText, 'Notify on failure', { WORKING_DIRECTORY: 'infra/dotgithub', PENDING_VARIABLE: 'LATEST_APPLY_RUN_ID_DOTGITHUB', RERUN_MARKER_UNVERIFIED: 'true', APPLY_OUTCOME: 'skipped', MARK_PENDING: 'skipped' }, {}, { listForRepo: async () => ({ data: [] }), create: async issue => issues.push(issue) });
+  assert.match(issues[1].body, /rerun could not verify the pending marker/);
+  assert.match(issues[1].body, /earlier attempt may have left unresolved state.*verify the state pointer and pending marker/i);
+  assert.match(issues[1].body, /Never clear an unverified marker/);
+  assert.doesNotMatch(issues[1].body, /blocked before mutation by an earlier unresolved apply/);
   assert.match(stepBlock(workflowText, 'Revoke scoped Variables token'), /if: always\(\) && steps\.oidc\.outputs\.token != ''/);
 });
 

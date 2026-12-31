@@ -229,8 +229,9 @@ are published in logs. Both pre-mint and pre-marker checks require current
 main to have the same Apply inputs, including the entire module tree and
 caller/reusable/scripts. Unrelated changes are permitted; a changed or
 unverifiable input fails closed. Apply reruns only inspect the pending
-marker with a read-only token and report unresolved recovery; they cannot
-apply changes. Use a fresh current-main run after verifying state.
+marker with a read-only token and report unresolved or unverifiable
+recovery; they cannot apply changes. Use a fresh current-main run after
+verifying state.
 Apply trigger paths are covered by the PR Plan.
 The recovery docs and legacy workflows for other modules remain unchanged.
 

@@ -431,12 +431,13 @@ jobs:
       - name: Notify on failure
         if: >-
           always() && steps.auth_guard.outcome == 'success' &&
-          (steps.auth_guard.outputs.rerun == 'false' || steps.pending_guard.outputs.pending_run_id != '') &&
+          ((steps.auth_guard.outputs.rerun == 'true' && steps.pending_guard.outcome != 'success') ||
+          (steps.auth_guard.outputs.rerun == 'false' &&
           (steps.apply.outcome == 'failure' ||
           steps.apply.outcome == 'cancelled' ||
           steps.require_state.outcome == 'failure' ||
           (contains(fromJSON('["success", "failure", "cancelled"]'), steps.mark_pending.outcome) && steps.clear_pending.outcome != 'success') ||
-          (failure() && steps.artifact_guard.outputs.artifact_exists != 'true'))
+          (failure() && steps.artifact_guard.outputs.artifact_exists != 'true'))))
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           WORKING_DIRECTORY: infra/dotgithub
@@ -444,6 +445,7 @@ jobs:
           FAILURE_ISSUE_TYPE: Bug
           PENDING_VARIABLE: LATEST_APPLY_RUN_ID_DOTGITHUB
           PENDING_RUN_ID: ${{ steps.pending_guard.outputs.pending_run_id }}
+          RERUN_MARKER_UNVERIFIED: ${{ steps.auth_guard.outputs.rerun == 'true' && steps.pending_guard.outcome != 'success' && steps.pending_guard.outputs.pending_run_id == '' }}
           MARK_PENDING: ${{ steps.mark_pending.outcome }}
           APPLY_OUTCOME: ${{ steps.apply.outcome }}
           CLEAR_PENDING: ${{ steps.clear_pending.outcome }}
@@ -458,13 +460,17 @@ jobs:
             const unresolved = blocked || (['success', 'failure', 'cancelled'].includes(process.env.MARK_PENDING) && process.env.CLEAR_PENDING !== 'success');
             const pendingRun = blocked ? process.env.PENDING_RUN_ID : String(context.runId);
             const summary = blocked ? 'Apply blocked before mutation by an earlier unresolved apply.' :
+              process.env.RERUN_MARKER_UNVERIFIED === 'true' ? 'Apply rerun could not verify the pending marker.' :
               process.env.APPLY_OUTCOME === 'success' ? 'Apply completed, but state publication or marker clearing did not finish.' :
               process.env.SUPERSEDED === 'true' ? 'Apply did not start because its inputs changed on main.' :
               process.env.PREFLIGHT_FAILED === 'true' ? 'Apply did not start because current main inputs could not be verified.' :
               process.env.APPLY_OUTCOME === 'skipped' ? 'Apply did not start.' : 'Apply failed or was interrupted.';
             const markerUnconfirmed = !blocked && ['failure', 'cancelled'].includes(process.env.MARK_PENDING);
             const clearanceUnconfirmed = !blocked && ['failure', 'cancelled'].includes(process.env.CLEAR_PENDING);
-            const recovery = !unresolved ? (process.env.PREFLIGHT_FAILED === 'true' ? [
+            const recovery = !blocked && process.env.RERUN_MARKER_UNVERIFIED === 'true' ? [
+              '',
+              'The rerun did not start mutation, but an earlier attempt may have left unresolved state. Investigate the checkout, token or Variables API failure. Verify the state pointer and pending marker before starting a fresh Apply on current main. If a marker exists, reconcile the run it names as described in the Interrupted apply section of the module README. Never clear an unverified marker.',
+            ] : !unresolved ? (process.env.PREFLIGHT_FAILED === 'true' ? [
               '',
               'No mutation started. Check whether current main has a successful Apply; if a run is missing or failed, verify the state pointer and pending marker, then start a fresh Apply on current main. Do not rerun this run or clear a marker without reconciliation.',
             ] : []) : markerUnconfirmed ? [
