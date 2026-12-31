@@ -800,3 +800,122 @@ test('organization scope guard rejects out-of-scope effective variables and old/
     assert.equal(result.status === 0, expected, JSON.stringify(input));
   }
 });
+
+
+const localPlanContext = {
+  repo: { owner: 'aletheia-works', repo: '.github' },
+  eventName: 'pull_request_target', ref: 'refs/heads/main',
+};
+const ownerHead = 'a'.repeat(40);
+const ownerEvent = {
+  number: 141,
+  base: { ref: 'main', repo: { full_name: 'aletheia-works/.github' } },
+  head: { sha: ownerHead, repo: { full_name: 'Owner/.github', owner: { login: 'Owner' } } },
+};
+const ownerMembership = { state: 'active', role: 'admin', user: { login: 'Owner' } };
+const ownerPlanEnv = { GITHUB_WORKFLOW_REF: 'aletheia-works/.github/.github/workflows/org-terraform-plan.yml@refs/heads/main' };
+function ownerPlanFixture() {
+  const pr = { ...structuredClone(ownerEvent), state: 'open', user: { login: 'Owner' } };
+  const signed = { headRefOid: ownerHead, headRepository: { nameWithOwner: 'Owner/.github' },
+    commits: { nodes: [{ commit: { oid: ownerHead, signature: { isValid: true, state: 'VALID', signer: { login: 'Owner' } } } }] } };
+  const member = structuredClone(ownerMembership);
+  const outputs = {};
+  const calls = [];
+  const api = {
+    rest: { pulls: { get: async () => { calls.push('pr'); return { data: pr }; } },
+      orgs: { getMembershipForUser: async () => { calls.push('membership'); return { data: member }; } } },
+    graphql: async (_, args) => {
+      assert.deepEqual(args, { owner: 'aletheia-works', repo: '.github', number: 141 });
+      calls.push('signature');
+      return { repository: { pullRequest: signed } };
+    },
+  };
+  const ctx = { ...localPlanContext, payload: { pull_request: structuredClone(ownerEvent) } };
+  const core = { notice() {}, setOutput: (key, value) => { outputs[key] = value; } };
+  const authorize = (env = ownerPlanEnv) => stepScript(plan, 'Authorize signed owner head')(api, ctx, core, { env });
+  return { pr, signed, member, outputs, calls, api, ctx, authorize };
+}
+
+test('local live Plan authorizes only the exact current verified owner-signed head', async () => {
+  for (const caller of ['org', 'dotgithub']) {
+    const f = ownerPlanFixture();
+    await f.authorize({ GITHUB_WORKFLOW_REF: 'aletheia-works/.github/.github/workflows/' + caller + '-terraform-plan.yml@refs/heads/main' });
+    assert.deepEqual(f.outputs, { signer: 'Owner', allowed: 'true' });
+    assert.deepEqual(f.calls, ['pr', 'signature', 'membership']);
+  }
+});
+
+for (const [name, mutate] of [
+  ['unsigned', f => { f.signed.commits.nodes[0].commit.signature = null; }],
+  ['invalid signature', f => { f.signed.commits.nodes[0].commit.signature.isValid = false; }],
+  ['unverified state', f => { f.signed.commits.nodes[0].commit.signature.state = 'UNKNOWN_KEY'; }],
+  ['different signer', f => { f.signed.commits.nodes[0].commit.signature.signer.login = 'SomeoneElse'; }],
+  ['wrong GraphQL commit', f => { f.signed.commits.nodes[0].commit.oid = 'b'.repeat(40); }],
+  ['wrong GraphQL head', f => { f.signed.headRefOid = 'b'.repeat(40); }],
+  ['wrong GraphQL repository', f => { f.signed.headRepository.nameWithOwner = 'Other/.github'; }],
+  ['missing head repository', f => { f.pr.head.repo = null; }],
+  ['different current head', f => { f.pr.head.sha = 'b'.repeat(40); }],
+  ['different current base', f => { f.pr.base.ref = 'other'; }],
+  ['closed PR', f => { f.pr.state = 'closed'; }],
+  ['not opened by signer', f => { f.pr.user.login = 'Other'; }],
+  ['unrelated fork owner', f => { f.pr.head.repo.owner.login = 'Other'; }],
+  ['ordinary member', f => { f.member.role = 'member'; }],
+  ['pending membership', f => { f.member.state = 'pending'; }],
+  ['mismatched member identity', f => { f.member.user.login = 'Other'; }],
+]) {
+  test('local live Plan skips ' + name, async () => {
+    const f = ownerPlanFixture();
+    mutate(f);
+    await f.authorize();
+    assert.deepEqual(f.outputs, { allowed: 'false' });
+  });
+}
+test('local live Plan refuses an untrusted entrypoint before any authentication query', async () => {
+  const f = ownerPlanFixture();
+  await assert.rejects(() => f.authorize({ GITHUB_WORKFLOW_REF: 'untrusted' }), /trusted main PR entrypoint/);
+  assert.deepEqual(f.calls, []);
+  for (const change of [{ eventName: 'pull_request' }, { ref: 'refs/heads/other' }]) {
+    const other = ownerPlanFixture();
+    Object.assign(other.ctx, change);
+    await assert.rejects(() => other.authorize(), /trusted main PR entrypoint/);
+  }
+});
+test('local live Plan skips non-member but fails closed if authorization API is unavailable', async () => {
+  const missing = ownerPlanFixture();
+  missing.api.rest.orgs.getMembershipForUser = failApi(404);
+  await missing.authorize();
+  assert.deepEqual(missing.outputs, { allowed: 'false' });
+  for (const status of [403, 500]) {
+    const f = ownerPlanFixture();
+    f.api.rest.orgs.getMembershipForUser = failApi(status);
+    await assert.rejects(() => f.authorize(), /HTTP/);
+    assert.deepEqual(f.outputs, {});
+  }
+});
+test('local live Plan rechecks the live PR and active owner before checking out exact head', async () => {
+  const check = f => stepScript(plan, 'Recheck authorized head before checkout')(f.api, f.ctx, {}, { env: { OWNER_SIGNER: 'Owner' } });
+  await check(ownerPlanFixture());
+  for (const mutate of [
+    f => { f.pr.head.sha = 'b'.repeat(40); },
+    f => { f.pr.state = 'closed'; },
+    f => { f.member.role = 'member'; },
+    f => { f.member.state = 'pending'; },
+    f => { f.pr.user.login = 'Other'; },
+  ]) {
+    const f = ownerPlanFixture();
+    mutate(f);
+    await assert.rejects(() => check(f), /authorized PR or owner changed/);
+  }
+  assert.ok(plan.indexOf('      - name: Recheck authorized head before checkout') < plan.indexOf('      - name: Checkout'));
+  assert.match(stepBlock(plan, 'Checkout'), /persist-credentials: false/);
+  assert.match(stepBlock(plan, 'Verify checked-out owner head'), /git rev-parse HEAD/);
+});
+test('credential-free validation has no privileged events, state, token or secrets', () => {
+  const validate = workflow('opentofu-validate');
+  assert.match(validate, /pull_request:/);
+  assert.doesNotMatch(validate, /pull_request_target|id-token:|secrets\.|TF_TOKEN_GITHUB|TF_STATE_PASSPHRASE|download-artifact/);
+  assert.match(validate, /permissions:\n  contents: read/);
+  assert.match(validate, /persist-credentials: false/);
+  assert.match(validate, /tofu init -backend=false -input=false/);
+  assert.match(validate, /tofu validate -no-color/);
+});

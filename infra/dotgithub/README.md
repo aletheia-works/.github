@@ -36,8 +36,13 @@ This module is operated **exclusively from GitHub Actions** — there is
 no local plan or apply workflow. Plan / apply / autofix all go through thin
 callers of the reusable workflows in `.github/workflows/`.
 
+Live Plan is automatic only for the current PR head signed by its active
+organization Owner author, from that Owner's fork or this repository.
+All relevant PRs receive credential-free formatting and validation.
+
 | File | Purpose |
 |---|---|
+| `.github/workflows/opentofu-validate.yml` | Credential-free formatting and validation for both local modules |
 | `.github/workflows/dotgithub-terraform-plan.yml` | Thin caller — `tofu plan` + PR comment for changes under `infra/dotgithub/` |
 | `.github/workflows/dotgithub-terraform-apply.yml` | Thin caller — `tofu apply` on push to `main` |
 | `.github/workflows/dotgithub-terraform-autofix.yml` | Thin caller — `tofu fmt -recursive` and pushes fixes back to the PR branch, for a PR from this repo or by someone with write access to it |

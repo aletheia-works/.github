@@ -38,6 +38,7 @@ local Apply callers use `terraform-apply-oidc.yml`.
 
 | File | Purpose |
 |---|---|
+| `.github/workflows/opentofu-validate.yml` | Credential-free formatting and validation for both local modules |
 | `.github/workflows/terraform-plan.yml` | Reusable — `tofu plan` + PR comment |
 | `.github/workflows/terraform-apply.yml` | Reusable PAT-based Apply for consumer repositories |
 | `.github/workflows/terraform-apply-oidc.yml` | Local-only reusable OIDC Apply + auto-filed failure issue |
@@ -97,8 +98,13 @@ go through the `seed-state.yml` dispatch workflow.
 
 ### Routine changes
 
-Edit the `.tf` files on a branch and open a PR. CI runs `tofu plan` and
-posts the diff as a PR comment; merging to `main` triggers
+Edit the `.tf` files on a branch and open a PR. The credential-free
+validation workflow checks formatting and configuration on every relevant PR.
+Live Plan and its PR comment run automatically only for a current head
+signed by the active organization Owner who opened the PR, from their own
+fork or this repository. If an autofix or another push changes the head,
+the Owner must sign the new head before live Plan runs again. Merging to
+`main` triggers
 `tofu apply` automatically. The initial no-change OIDC Apply and its
 automatic encrypted backup were verified before enabling normal changes.
 The production Environment remains in use without routine manual
