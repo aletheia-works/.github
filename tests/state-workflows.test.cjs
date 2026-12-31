@@ -908,7 +908,18 @@ test('local live Plan rechecks the live PR and active owner before checking out 
   }
   assert.ok(plan.indexOf('      - name: Recheck authorized head before checkout') < plan.indexOf('      - name: Checkout'));
   assert.match(stepBlock(plan, 'Checkout'), /persist-credentials: false/);
-  assert.match(stepBlock(plan, 'Verify checked-out owner head'), /git rev-parse HEAD/);
+  const verify = stepBlock(plan, 'Verify checked-out owner head');
+  assert.ok(plan.indexOf('      - name: Checkout') < plan.indexOf('      - name: Verify checked-out owner head'));
+  assert.ok(plan.indexOf('      - name: Verify checked-out owner head') < plan.indexOf('      - name: Tofu Init'));
+  assert.match(verify, /EXPECTED_HEAD: \$\{\{ github\.event\.pull_request\.head\.sha \}\}/);
+  const command = verify.match(/^        run: (.+)$/m)[1];
+  const cwd = join(__dirname, '..');
+  const head = spawnSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8' });
+  assert.equal(head.status, 0);
+  for (const [expected, status] of [[head.stdout.trim(), 0], ['0'.repeat(40), 1]]) {
+    const result = spawnSync('bash', ['-c', command], { cwd, encoding: 'utf8', env: { ...process.env, EXPECTED_HEAD: expected } });
+    assert.equal(result.status, status, result.stderr);
+  }
 });
 test('credential-free validation has no privileged events, state, token or secrets', () => {
   const validate = workflow('opentofu-validate');
@@ -916,6 +927,104 @@ test('credential-free validation has no privileged events, state, token or secre
   assert.doesNotMatch(validate, /pull_request_target|id-token:|secrets\.|TF_TOKEN_GITHUB|TF_STATE_PASSPHRASE|download-artifact/);
   assert.match(validate, /permissions:\n  contents: read/);
   assert.match(validate, /persist-credentials: false/);
-  assert.match(validate, /tofu init -backend=false -input=false/);
+  assert.match(validate, /module: \[github-org, dotgithub\]/);
+  assert.match(validate, /tofu fmt -check -recursive/);
+  assert.match(validate, /tofu init -backend=false -input=false -lockfile=readonly/);
+  assert.match(validate, /steps\.fmt\.outcome == 'failure'/);
+  assert.match(validate, /steps\.init\.outcome == 'success'/);
   assert.match(validate, /tofu validate -no-color/);
+});
+
+
+test('local live Plan also accepts an owner-signed branch of this repository', async () => {
+  const f = ownerPlanFixture();
+  f.pr.head.repo = { full_name: 'aletheia-works/.github', owner: { login: 'aletheia-works' } };
+  f.ctx.payload.pull_request.head.repo = structuredClone(f.pr.head.repo);
+  f.signed.headRepository.nameWithOwner = 'aletheia-works/.github';
+  await f.authorize();
+  assert.deepEqual(f.outputs, { signer: 'Owner', allowed: 'true' });
+});
+
+test('Plan retargeting and bot-authored PRs keep the local authorization boundary', () => {
+  for (const name of ['org-terraform-plan', 'dotgithub-terraform-plan']) {
+    const caller = workflow(name);
+    assert.match(caller, /branches: \[main\]/);
+    assert.match(caller, /types: \[opened, synchronize, reopened, edited\]/);
+  }
+  assert.match(stepBlock(plan, 'Skip bot-authored local PR'), /user.type == 'Bot'/);
+  assert.match(stepBlock(plan, 'Authorize signed owner head'), /user.type != 'Bot'/);
+  assert.match(plan, /steps\.owner\.outputs\.allowed \|\| steps\.bot\.outputs\.allowed/);
+  assert.match(plan, /timeout-minutes: \$\{\{ github\.repository == 'aletheia-works\/\.github' && 15 \|\| 360 \}\}/);
+});
+
+test('owner removed between authorization and plan yields a clear failure', async () => {
+  const f = ownerPlanFixture();
+  f.api.rest.orgs.getMembershipForUser = failApi(404);
+  await assert.rejects(() => stepScript(plan, 'Recheck authorized head before checkout')(f.api, f.ctx, {}, { env: { OWNER_SIGNER: 'Owner' } }), /authorized owner changed/);
+});
+
+function planStatusFixture() {
+  const f = ownerPlanFixture();
+  const updates = [];
+  const comments = [
+    { id: 1, user: { login: 'github-actions[bot]' }, body: 'Ready to apply <!-- tofu-plan:infra/github-org -->' },
+    { id: 2, user: { login: 'github-actions[bot]' }, body: 'Ready to apply <!-- tofu-plan:infra/dotgithub -->' },
+    { id: 3, user: { login: 'someone' }, body: 'Ready to apply <!-- tofu-plan:infra/github-org -->' },
+    { id: 4, user: { login: 'github-actions[bot]' }, body: 'old duplicate <!-- tofu-plan:infra/github-org -->' },
+  ];
+  f.api.rest.issues = { listComments: async () => {}, updateComment: async update => updates.push(update) };
+  f.api.paginate = async () => comments;
+  f.ctx.runId = 123;
+  const report = (env = { WORKING_DIRECTORY: 'infra/github-org', AUTHORIZED: 'false' }) =>
+    stepScript(plan, 'Invalidate prior live Plan comment')(f.api, f.ctx, { notice() {} }, { env });
+  return { ...f, updates, comments, report };
+}
+test('unavailable live Plan replaces only this module’s old bot comments, labels exact head', async () => {
+  const f = planStatusFixture();
+  await f.report();
+  assert.deepEqual(f.updates.map(c => c.comment_id), [1, 4]);
+  for (const update of f.updates) {
+    assert.match(update.body, /Live Plan unavailable/);
+    assert.match(update.body, /skipped by the owner authorization gate/);
+    assert.ok(update.body.includes(ownerHead));
+    assert.doesNotMatch(update.body, /Ready to apply/);
+  }
+  const other = planStatusFixture();
+  await other.report({ WORKING_DIRECTORY: 'infra/dotgithub', AUTHORIZED: 'true' });
+  assert.deepEqual(other.updates.map(c => c.comment_id), [2]);
+  assert.match(other.updates[0].body, /did not complete successfully/);
+});
+test('unavailable live Plan never writes a new comment or overwrites a newer head', async () => {
+  const f = planStatusFixture();
+  f.pr.head.sha = 'b'.repeat(40);
+  await f.report();
+  assert.deepEqual(f.updates, []);
+  const g = planStatusFixture();
+  g.api.paginate = async () => { g.pr.head.sha = 'b'.repeat(40); return g.comments; };
+  await g.report();
+  assert.deepEqual(g.updates, []);
+  const h = planStatusFixture();
+  h.comments.length = 0;
+  await h.report();
+  assert.deepEqual(h.updates, []);
+});
+test('live Plan success does not publish a stale head after a subsequent push', async () => {
+  const f = planStatusFixture();
+  f.pr.head.sha = 'b'.repeat(40);
+  let read = false;
+  await stepScript(plan, 'Post Plan to PR')(f.api, f.ctx, { notice() {} }, { env: {} }, () => { read = true; throw Error('unexpected file access'); });
+  assert.equal(read, false);
+  assert.deepEqual(f.updates, []);
+});
+
+
+test('current live Plan updates only the matching bot comment with pagination', async () => {
+  const f = planStatusFixture();
+  f.ctx.issue = { number: ownerEvent.number };
+  f.ctx.actor = 'Owner';
+  await stepScript(plan, 'Post Plan to PR')(f.api, f.ctx, { notice() {} }, {
+    env: { PLAN_OUTPUT_PATH: 'unused', WORKING_DIRECTORY: 'infra/github-org', FMT_STATUS: 'success', VALIDATE_STATUS: 'success', PLAN_STATUS: 'success' },
+  }, () => ({ readFileSync: () => 'No changes.' }));
+  assert.deepEqual(f.updates.map(c => c.comment_id), [1, 4]);
+  assert.ok(f.updates[0].body.includes('Planned head: ' + ownerHead));
 });

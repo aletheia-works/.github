@@ -60,9 +60,10 @@ for the isolation rationale.
 
 ### Routine changes
 
-Edit the `.tf` files on a branch and open a PR. CI runs `tofu plan` and
-posts the diff as a PR comment; merging to `main` triggers
-`tofu apply` automatically.
+Edit the `.tf` files on a branch and open a PR. Credential-free validation
+runs on relevant PRs, while live Plan and its PR comment require the
+active organization Owner who opened the PR to sign its current head.
+Merging to `main` triggers `tofu apply` automatically.
 
 Apply authenticates as the existing GitHub App through OIDC, without the
 PAT. It saves an encrypted Plan on the runner and applies that exact Plan
@@ -70,8 +71,10 @@ after checking the recorded state pointer. Only a successful Apply and
 encrypted state upload advance the pointer, followed by automatic backup.
 Interrupted Applies retain encrypted partial state for recovery.
 All files that can trigger an automatic Apply also trigger the PR Plan.
-Review the current Plan before merging; Apply computes a fresh Plan on
-main, so drift outside OpenTofu can still differ from the PR result.
+For changes that need live Plan review, use an Owner-signed PR and review
+the Plan for its current head before merging. A skipped or failed Plan
+is not evidence of no changes. Apply computes a fresh Plan on main,
+so drift outside OpenTofu can still differ from the PR result.
 Before minting tokens and again before creating the pending marker, Apply
 checks whether main still has exactly the same Apply inputs. Unrelated
 main commits do not block the run, but changed inputs or an unverifiable
@@ -91,8 +94,10 @@ Dependabot uses the OpenTofu ecosystem to update provider constraints
 and the lock file. For a manual constraint change, run
 `tofu init -backend=false -upgrade` in this directory, regenerate the
 lock checksums for the supported platforms with `tofu providers lock`,
-and commit the lock alongside the constraint. Do not run local plan or
-apply; check the current commit's Plan job before merging.
+and commit the lock alongside the constraint. Dependabot-authored PRs
+receive credential-free validation but no live Plan. To review a provider
+bump with live Plan, open a replacement PR with an Owner-signed head
+before allowing the bot PR to merge. Do not run local plan or apply.
 
 ### Claude review gate
 
@@ -269,9 +274,10 @@ no imports are needed, the verification plan. Keep apply and backup
 disabled; never clear the marker merely to retry an uncertain run. If any
 recovery import fails, stop and reconcile again before continuing.
 
-After recovery, open a temporary verification PR from current main
-with a documentation-only change under this module's directory (leave
-the OpenTofu configuration unchanged). Review the resulting Actions
+After recovery, the active organization Owner must open a temporary
+verification PR from current main with an Owner-signed head and a
+documentation-only change under this module's directory (leave the
+OpenTofu configuration unchanged). Review the resulting Actions
 plan for only expected remaining changes, not necessarily zero changes.
 Record the complete planned head shown in its PR plan comment. Before
 closing the temporary PR, check that it matches the current head using

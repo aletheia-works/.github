@@ -10,6 +10,7 @@ on:
   # The trusted base workflow authorizes the exact owner-signed PR head.
   pull_request_target:
     branches: [main]
+    types: [opened, synchronize, reopened, edited]
     paths:
       - 'infra/dotgithub/**'
       - '.github/workflows/terraform-plan.yml'

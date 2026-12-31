@@ -10,6 +10,7 @@ on:
   # before any credentials can reach its configuration.
   pull_request_target:
     branches: [main]
+    types: [opened, synchronize, reopened, edited]
     paths:
       - 'infra/github-org/**'
       - '.github/workflows/terraform-plan.yml'

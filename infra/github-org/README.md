@@ -103,8 +103,10 @@ validation workflow checks formatting and configuration on every relevant PR.
 Live Plan and its PR comment run automatically only for a current head
 signed by the active organization Owner who opened the PR, from their own
 fork or this repository. If an autofix or another push changes the head,
-the Owner must sign the new head before live Plan runs again. Merging to
-`main` triggers
+the Owner must sign the new head before live Plan runs again.
+Dependabot-authored provider bumps receive credential-free validation
+only. If a live Plan is needed, open an Owner-signed replacement PR
+before allowing the bot PR to merge. Merging to `main` triggers
 `tofu apply` automatically. The initial no-change OIDC Apply and its
 automatic encrypted backup were verified before enabling normal changes.
 The production Environment remains in use without routine manual
@@ -270,9 +272,10 @@ no imports are needed, the verification plan. Keep apply and backup
 disabled; never clear the marker merely to retry an uncertain run. If any
 recovery import fails, stop and reconcile again before continuing.
 
-After recovery, open a temporary verification PR from current main
-with a documentation-only change under this module's directory (leave
-the OpenTofu configuration unchanged). Review the resulting Actions
+After recovery, the active organization Owner must open a temporary
+verification PR from current main with an Owner-signed head and a
+documentation-only change under this module's directory (leave the
+OpenTofu configuration unchanged). Review the resulting Actions
 plan for only expected remaining changes, not necessarily zero changes.
 Record the complete planned head shown in its PR plan comment. Before
 closing the temporary PR, check that it matches the current head using

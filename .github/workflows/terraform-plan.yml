@@ -61,16 +61,21 @@ jobs:
   authorize:
     name: Authorize the plan
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: ${{ github.repository == 'aletheia-works/.github' && 5 || 360 }}
     permissions:
       contents: read
     outputs:
-      allowed: ${{ steps.owner.outputs.allowed || steps.check.outputs.allowed }}
+      allowed: ${{ steps.owner.outputs.allowed || steps.bot.outputs.allowed || steps.check.outputs.allowed }}
       signer: ${{ steps.owner.outputs.signer }}
     steps:
+      - name: Skip bot-authored local PR
+        id: bot
+        if: github.repository == 'aletheia-works/.github' && github.event.pull_request.user.type == 'Bot'
+        run: echo 'allowed=false' >> "$GITHUB_OUTPUT"
+
       - name: Authorize signed owner head
         id: owner
-        if: github.repository == 'aletheia-works/.github'
+        if: github.repository == 'aletheia-works/.github' && github.event.pull_request.user.type != 'Bot'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           github-token: ${{ secrets.TF_TOKEN_GITHUB }}
@@ -87,15 +92,15 @@ jobs:
                 !/^[0-9a-f]{40}$/.test(event.head?.sha ?? '')) {
               throw new Error('Local Plan requires the trusted main PR entrypoint');
             }
-            const skip = () => {
-              core.notice('Skipping live Plan: the current PR head is not signed by its active organization-owner author. Credential-free validation remains available.');
+            const skip = (reason = 'the PR head is not signed by its active organization-owner author') => {
+              core.notice('Skipping live Plan: ' + reason + '. Credential-free validation remains available.');
               core.setOutput('allowed', 'false');
             };
             const { data: pr } = await github.rest.pulls.get({ ...repo, pull_number: event.number });
             if (pr.state !== 'open' || pr.base?.ref !== 'main' ||
                 pr.base?.repo?.full_name !== 'aletheia-works/.github' ||
                 pr.head?.sha !== event.head.sha || !pr.head.repo ||
-                pr.head.repo.full_name !== event.head.repo?.full_name) return skip();
+                pr.head.repo.full_name !== event.head.repo?.full_name) return skip('the PR is closed or its head, base, or repository changed');
             const result = await github.graphql(`query($owner:String!,$repo:String!,$number:Int!) {
               repository(owner:$owner,name:$repo) { pullRequest(number:$number) {
                 headRefOid headRepository { nameWithOwner }
@@ -146,7 +151,7 @@ jobs:
 
   plan:
     name: OpenTofu Plan
-    timeout-minutes: 15
+    timeout-minutes: ${{ github.repository == 'aletheia-works/.github' && 15 || 360 }}
     permissions:
       contents: read
       pull-requests: write
@@ -171,7 +176,13 @@ jobs:
             const signer = process.env.OWNER_SIGNER;
             if (!signer) throw new Error('Missing authorized owner');
             const { data: pr } = await github.rest.pulls.get({ ...context.repo, pull_number: event.number });
-            const { data: member } = await github.rest.orgs.getMembershipForUser({ org: context.repo.owner, username: signer });
+            let member;
+            try {
+              ({ data: member } = await github.rest.orgs.getMembershipForUser({ org: context.repo.owner, username: signer }));
+            } catch (error) {
+              if (error.status === 404) throw new Error('The authorized owner changed before Plan; start a fresh run for the current head');
+              throw error;
+            }
             if (pr.state !== 'open' || pr.base?.ref !== 'main' ||
                 pr.base?.repo?.full_name !== 'aletheia-works/.github' ||
                 pr.head?.sha !== event.head.sha || pr.head.repo?.full_name !== event.head.repo?.full_name ||
@@ -372,6 +383,15 @@ jobs:
           PLAN_STATUS: ${{ steps.plan.outcome }}
         with:
           script: |
+            const local = context.repo.owner === 'aletheia-works' && context.repo.repo === '.github';
+            const event = context.payload.pull_request;
+            const current = async () => {
+              if (!local) return true;
+              const { data: pr } = await github.rest.pulls.get({ ...context.repo, pull_number: event.number });
+              return pr.state === 'open' && pr.base?.ref === 'main' && pr.head?.sha === event.head.sha &&
+                pr.head.repo?.full_name === event.head.repo?.full_name;
+            };
+            if (!(await current())) { core.notice('Skipping publication for a superseded PR head'); return; }
             const fs = require('fs');
             const planOutput = fs.readFileSync(process.env.PLAN_OUTPUT_PATH, 'utf8');
 
@@ -414,23 +434,26 @@ jobs:
 
             // Update the existing bot comment for this module if one exists,
             // otherwise create a new one.
-            const { data: comments } = await github.rest.issues.listComments({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: context.issue.number,
-            });
-
-            const botComment = comments.find(c =>
-              c.user.type === 'Bot' && c.body.includes(marker)
+            const params = { ...context.repo, issue_number: context.issue.number };
+            const comments = local
+              ? await github.paginate(github.rest.issues.listComments, { ...params, per_page: 100 })
+              : (await github.rest.issues.listComments(params)).data;
+            const matches = comments.filter(c =>
+              (local ? c.user?.login === 'github-actions[bot]' : c.user.type === 'Bot') && c.body.includes(marker)
             );
+            const botComments = local ? matches : matches.slice(0, 1);
 
-            if (botComment) {
-              await github.rest.issues.updateComment({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                comment_id: botComment.id,
-                body,
-              });
+            if (!(await current())) { core.notice('Skipping publication for a superseded PR head'); return; }
+            if (botComments.length > 0) {
+              for (const botComment of botComments) {
+                if (!(await current())) return;
+                await github.rest.issues.updateComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  comment_id: botComment.id,
+                  body,
+                });
+              }
             } else {
               await github.rest.issues.createComment({
                 owner: context.repo.owner,
@@ -443,3 +466,61 @@ jobs:
       - name: Fail if plan failed
         if: steps.plan.outcome != 'success'
         run: exit 1
+
+  report-unavailable:
+    name: Mark superseded or unavailable live Plan
+    needs: [authorize, plan]
+    if: >-
+      !cancelled() && github.repository == 'aletheia-works/.github' &&
+      needs.plan.result != 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Invalidate prior live Plan comment
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+          AUTHORIZED: ${{ needs.authorize.outputs.allowed }}
+        with:
+          script: |
+            const event = context.payload.pull_request;
+            const module = process.env.WORKING_DIRECTORY;
+            if (context.eventName !== 'pull_request_target' || context.ref !== 'refs/heads/main' ||
+                !['infra/github-org', 'infra/dotgithub'].includes(module)) {
+              throw new Error('Unexpected local Plan status target');
+            }
+            const current = async () => {
+              const { data: pr } = await github.rest.pulls.get({ ...context.repo, pull_number: event.number });
+              return pr.state === 'open' && pr.base?.ref === 'main' && pr.head?.sha === event.head.sha &&
+                pr.head.repo?.full_name === event.head.repo?.full_name;
+            };
+            if (!(await current())) return;
+            const marker = '<!-- tofu-plan:' + module + ' -->';
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              ...context.repo, issue_number: event.number, per_page: 100,
+            });
+            const previous = comments.filter(c => c.user?.login === 'github-actions[bot]' && c.body?.includes(marker));
+            if (previous.length === 0) {
+              core.notice('No prior Plan comment to invalidate.');
+              return;
+            }
+            if (!(await current())) return;
+            const reason = process.env.AUTHORIZED === 'false'
+              ? 'Live Plan was skipped by the owner authorization gate.'
+              : 'Live Plan did not complete successfully. See the workflow run for details.';
+            const body = [
+              '## OpenTofu Plan Result (' + module + ')',
+              '',
+              '**Live Plan unavailable for this head.** ' + reason,
+              'Credential-free validation does not compute a live infrastructure Plan.',
+              '',
+              'Current head: ' + event.head.sha,
+              'Run: https://github.com/' + context.repo.owner + '/' + context.repo.repo + '/actions/runs/' + context.runId,
+              marker,
+            ].join('\n');
+            for (const comment of previous) {
+              if (!(await current())) return;
+              await github.rest.issues.updateComment({ ...context.repo, comment_id: comment.id, body });
+            }
