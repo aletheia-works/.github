@@ -469,7 +469,7 @@ jobs:
             const clearanceUnconfirmed = !blocked && ['failure', 'cancelled'].includes(process.env.CLEAR_PENDING);
             const recovery = !blocked && process.env.RERUN_MARKER_UNVERIFIED === 'true' ? [
               '',
-              'The rerun did not start mutation, but an earlier attempt may have left unresolved state. Investigate the checkout, token or Variables API failure. Verify the state pointer and pending marker before starting a fresh Apply on current main. If a marker exists, reconcile the run it names as described in the Interrupted apply section of the module README. Never clear an unverified marker.',
+              'The rerun did not start mutation, but an earlier attempt may have left unresolved state. Find out why the marker check did not complete: cancellation, checkout, token mint or Variables API failure. Verify the state pointer and pending marker before starting a fresh Apply on current main. If a marker exists, reconcile the run it names as described in the Interrupted apply section of the module README. Never clear an unverified marker.',
             ] : !unresolved ? (process.env.PREFLIGHT_FAILED === 'true' ? [
               '',
               'No mutation started. Check whether current main has a successful Apply; if a run is missing or failed, verify the state pointer and pending marker, then start a fresh Apply on current main. Do not rerun this run or clear a marker without reconciliation.',
