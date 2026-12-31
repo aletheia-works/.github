@@ -225,8 +225,12 @@ before clearing the marker. It refuses a missing or unreadable live pointer.
 Plan and raw diagnostics stay on the ephemeral runner and are deleted;
 only the encrypted state can be uploaded. The raw Apply JSON output stays
 private; only counts, heuristic error classes and allowlisted resource types/actions
-are published in logs. Both pre-mint and pre-marker checks require the
-current main SHA, and Apply trigger paths are covered by the PR Plan.
+are published in logs. Both pre-mint and pre-marker checks require current
+main to have the same Apply inputs, including the entire module tree and
+caller/reusable/scripts. Unrelated changes are permitted; a changed or
+unverifiable input fails closed. Apply reruns are rejected; use a fresh
+current-main run after verifying state. Apply trigger paths are covered by
+the PR Plan.
 The recovery docs and legacy workflows for other modules remain unchanged.
 
 The provider scope is checked during Plan, before the pending marker is

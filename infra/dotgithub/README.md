@@ -67,11 +67,15 @@ Interrupted Applies retain encrypted partial state for recovery.
 All files that can trigger an automatic Apply also trigger the PR Plan.
 Review the current Plan before merging; Apply computes a fresh Plan on
 main, so drift outside OpenTofu can still differ from the PR result.
-The Apply workflow checks that its SHA is current main before minting
-tokens and again before creating the pending marker. Do not rerun an old
-Apply run: dispatch a fresh run on current main after checking the state.
-If main advances during a running Apply, review the next main run and
-dispatch current main if a required run was cancelled, after reconciliation.
+Before minting tokens and again before creating the pending marker, Apply
+checks whether main still has exactly the same Apply inputs. Unrelated
+main commits do not block the run, but changed inputs or an unverifiable
+tree stop it before mutation. Re-running an Apply is refused without
+creating a new failure issue. If a required Apply was cancelled, failed,
+or superseded without a newer successful run, verify the state pointer
+and pending marker, then dispatch a fresh Apply on current main. If a
+pending marker exists, reconcile it first using the recovery procedure
+below.
 
 Provider versions are pinned in the committed `.terraform.lock.hcl`.
 Dependabot uses the OpenTofu ecosystem to update provider constraints
