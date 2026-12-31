@@ -197,7 +197,7 @@ This verifies the real Plan against main, not write capability or an
 unreviewed pull request. The existing PAT workflows remain in place
 until the production Plan and Apply trust boundaries are migrated.
 
-## Preparing the dotgithub Apply migration
+## Dotgithub Apply migration
 
 The local-only `terraform-apply-oidc.yml` reusable is used by the dotgithub
 production caller. It accepts only the existing dotgithub Apply
@@ -209,16 +209,14 @@ The caller must have its own exact main federation policy and retain the
 permissions; the separate Variables write token manages the pending marker
 and state pointer. Neither token uses a PAT.
 
-The initial migration must use `require_no_changes: true`, the default.
-The workflow saves an encrypted Plan, verifies that its result is unchanged
-before creating the pending marker, and applies the exact saved Plan.
-If drift is detected, the initial verification stops before mutation.
-After successful owner-verified state publication and automatic backup,
-normal mode can use `require_no_changes: false` to apply reviewed changes.
-The initial switch itself requires separate owner coordination because a
-caller change on main triggers a production Apply. Register the federation
-policy before merging the caller switch; it must match the caller workflow,
-main, and only push and workflow_dispatch events.
+The initial no-change Apply was verified on December 31, 2026:
+[Apply run](https://github.com/aletheia-works/.github/actions/runs/52947207157)
+and its [automatic backup](https://github.com/aletheia-works/.github/actions/runs/52947537096)
+both succeeded, with identical encrypted state bytes. The dotgithub caller
+now uses `require_no_changes: false` for reviewed configuration changes
+on main. The reusable keeps the default of true for future migration
+pilots. The workflow applies the exact encrypted saved Plan, with state
+pointer and pending-marker guards unchanged.
 
 The workflow retains encrypted partial state and the pending marker when an
 Apply fails or is interrupted. It never advances the pointer until a

@@ -514,14 +514,14 @@ test('OIDC and legacy backup retain identical state guards and artifact handling
 });
 
 const oidcApply = workflow('terraform-apply-oidc');
-test('dotgithub caller enables only the no-change OIDC proof on trusted main', () => {
+test('dotgithub caller enables normal OIDC Apply only on trusted main', () => {
   const caller = workflow('dotgithub-terraform-apply');
   assert.match(caller, /^name: Dotgithub Terraform Apply$/m);
   assert.match(caller, /push:\n    branches:\n      - main/);
   assert.match(caller, /workflow_dispatch:/);
   assert.match(caller, /github\.repository == 'aletheia-works\/\.github' && github\.ref == 'refs\/heads\/main' && contains\(fromJSON\('\["push", "workflow_dispatch"\]'\), github\.event_name\)/);
   assert.match(caller, /permissions:\n      contents: read\n      actions: write\n      issues: write\n      id-token: write/);
-  assert.match(caller, /uses: \.\/\.github\/workflows\/terraform-apply-oidc\.yml\n    with:\n      require_no_changes: true/);
+  assert.match(caller, /uses: \.\/\.github\/workflows\/terraform-apply-oidc\.yml\n    with:\n      require_no_changes: false/);
   assert.match(caller, /secrets:\n      TF_STATE_PASSPHRASE: \$\{\{ secrets\.TF_STATE_PASSPHRASE \}\}/);
   assert.doesNotMatch(caller, /TF_TOKEN_GITHUB|private-key:|pull_request_target:|workflows\/terraform-apply\.yml'/);
   const backupCaller = workflow('dotgithub-terraform-state-backup');
