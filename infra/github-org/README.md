@@ -108,9 +108,9 @@ configuration, while retaining all state, scope and freshness guards.
 Apply computes a fresh Plan on main, so changes made outside OpenTofu
 can differ from the reviewed PR Plan. A matching push (including a
 README-only change under `infra/github-org/`) or a manual Apply may
-reconcile managed live settings back to the configuration. Put any
-manual GitHub settings changes you intend to keep into the `.tf` files
-and review the Plan before the next Apply. If a PR Plan shows unexpected
+reconcile managed live settings back to the configuration. Put changes
+to managed settings you intend to keep into the `.tf` files and review
+the Plan before the next Apply. If a PR Plan shows unexpected
 drift, investigate it before merging.
 
 The organization provider uses a short-lived GitHub App token scoped to
