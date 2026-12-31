@@ -225,3 +225,11 @@ before clearing the marker. It refuses a missing or unreadable live pointer.
 Plan and raw diagnostics stay on the ephemeral runner and are deleted;
 only the encrypted state can be uploaded. The existing recovery docs and
 legacy workflows for all other modules remain unchanged.
+
+The provider scope is checked during Plan, before the pending marker is
+created. Token revocation is retried; if the Variables token cannot be
+confirmed revoked after successful state publication and marker clearance,
+the cleanup step reports an explicit warning and failure outcome without
+preventing the successful Apply from triggering its backup. The token has
+a short lifetime. Review such a warning rather than assuming revocation
+succeeded.

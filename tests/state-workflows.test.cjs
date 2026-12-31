@@ -575,3 +575,24 @@ test('OIDC Apply refuses empty or changed recorded state before mutation', async
   assert.equal(calls[0].name, 'LATEST_APPLY_RUN_ID_DOTGITHUB_PENDING_APPLY');
   assert.equal(calls[0].value, '222');
 });
+
+test('OIDC Apply retries token revocation and preserves backup eligibility only after committed state', async () => {
+  const step = 'Revoke scoped Variables token';
+  assert.match(stepBlock(oidcApply, step), /continue-on-error: \$\{\{ steps\.apply\.outcome == 'success' && steps\.publish_pointer\.outcome == 'success' && steps\.clear_pending\.outcome == 'success' \}\}/);
+  let calls = 0;
+  const warnings = [];
+  const core = { warning: message => warnings.push(message) };
+  const env = { VARIABLES_TOKEN: 'synthetic-token' };
+  const invoke = fn => stepScript(oidcApply, step)({}, {}, core, { env }, () => ({ revokeVariablesToken: fn }));
+  await invoke(async ({ token }) => {
+    assert.equal(token, env.VARIABLES_TOKEN);
+    if (++calls === 1) throw new Error('synthetic transient');
+  });
+  assert.equal(calls, 2);
+  assert.deepEqual(warnings, []);
+  calls = 0;
+  await assert.rejects(() => invoke(async () => { calls++; throw new Error('synthetic persistent'); }), /revocation unconfirmed/);
+  assert.equal(calls, 3);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /expires automatically/);
+});

@@ -23,10 +23,6 @@ if ! jq -es '
 fi
 plan_dir="$RUNNER_TEMP/dotgithub-oidc-apply"
 plan="$plan_dir/plan"
-if ! repos="$(gh api --method GET installation/repositories --paginate --jq '.repositories[].full_name' 2>/dev/null)"; then
-  fail 'Could not verify Apply token repository scope'
-fi
-[[ "$repos" == 'aletheia-works/.github' ]] || fail 'Unexpected Apply token repository scope'
 export GITHUB_TOKEN="$GH_TOKEN" REST_API_BEARER="$GH_TOKEN"
 TF_ENCRYPTION="$(cat <<EOF
 key_provider "pbkdf2" "state" {
@@ -48,6 +44,12 @@ unset TF_STATE_PASSPHRASE
 
 case "${1:-}" in
   prepare)
+    # Check scope with the same provider token before marking Apply pending.
+    # Do not introduce a second network failure point after the marker.
+    if ! repos="$(gh api --method GET installation/repositories --paginate --jq '.repositories[].full_name' 2>/dev/null)"; then
+      fail 'Could not verify Apply token repository scope'
+    fi
+    [[ "$repos" == 'aletheia-works/.github' ]] || fail 'Unexpected Apply token repository scope'
     [[ "${REQUIRE_NO_CHANGES:-}" == true || "${REQUIRE_NO_CHANGES:-}" == false ]] || fail 'Invalid no-change gate'
     mkdir -m 700 "$plan_dir" || fail 'Saved Plan directory already exists'
     if ! tofu init -input=false -lockfile=readonly -no-color > "$plan_dir/init.log" 2>&1; then

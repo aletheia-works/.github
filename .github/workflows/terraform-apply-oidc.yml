@@ -470,10 +470,24 @@ jobs:
         run: rm -rf -- "$TEMP_DIR/dotgithub-oidc-apply"
 
       - name: Revoke scoped Variables token
+        # A completed state publication must still trigger its backup if token cleanup is unconfirmed.
+        continue-on-error: ${{ steps.apply.outcome == 'success' && steps.publish_pointer.outcome == 'success' && steps.clear_pending.outcome == 'success' }}
         if: always() && steps.oidc.outputs.token != ''
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           VARIABLES_TOKEN: ${{ steps.oidc.outputs.token }}
         with:
           script: |
-            await require('./.github/scripts/opentofu-oidc-variables.cjs').revokeVariablesToken({ core, token: process.env.VARIABLES_TOKEN, fetch });
+            const { revokeVariablesToken } = require('./.github/scripts/opentofu-oidc-variables.cjs');
+            for (let attempt = 1; attempt <= 3; attempt++) {
+              try {
+                await revokeVariablesToken({ core, token: process.env.VARIABLES_TOKEN, fetch });
+                return;
+              } catch {
+                if (attempt < 3) {
+                  await new Promise(resolve => setTimeout(resolve, attempt * 1000));
+                }
+              }
+            }
+            core.warning('Variables token revocation could not be confirmed; the short-lived token expires automatically. Inspect this cleanup step.');
+            throw new Error('Variables token revocation unconfirmed');

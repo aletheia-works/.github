@@ -17,6 +17,7 @@ cat > "$tmp/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 [[ "$*" == "api --method GET installation/repositories --paginate --jq .repositories[].full_name" ]] || exit 99
+if [[ "${SCOPE_API_FAIL:-false}" == true ]]; then exit 1; fi
 if [[ "${BROAD_SCOPE:-false}" == true ]]; then
   printf '%s\n' aletheia-works/.github aletheia-works/other
 else
@@ -70,7 +71,7 @@ echo 'PASS: rejected untrusted target, broad token, invalid key, missing plan an
 
 bash "$script" prepare
 jq -e '.encrypted_data and .encryption_version' "$RUNNER_TEMP/dotgithub-oidc-apply/plan" >/dev/null
-bash "$script" apply
+SCOPE_API_FAIL=true bash "$script" apply
 jq -e '.encrypted_data and .encryption_version' terraform.tfstate >/dev/null
 rm -rf -- "$RUNNER_TEMP/dotgithub-oidc-apply"
 echo 'PASS: real encrypted no-change Plan and Apply'
