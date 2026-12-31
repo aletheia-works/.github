@@ -47,6 +47,18 @@ jobs:
               throw new Error('OIDC Apply requires the trusted dotgithub main entrypoint');
             }
 
+      - name: Verify current main before minting tokens
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const { data } = await github.rest.git.getRef({
+              ...context.repo,
+              ref: 'heads/main',
+            });
+            if (data.object?.sha !== context.sha) {
+              throw new Error('Apply SHA is not current main. Start a fresh Apply from current main; do not rerun the stale run.');
+            }
+
       - name: Checkout reviewed main
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -182,6 +194,18 @@ jobs:
           TF_STATE_PASSPHRASE: ${{ secrets.TF_STATE_PASSPHRASE }}
           REQUIRE_NO_CHANGES: ${{ inputs.require_no_changes }}
         run: bash ../../.github/scripts/opentofu-oidc-apply.sh prepare
+
+      - name: Verify current main before marking Apply pending
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const { data } = await github.rest.git.getRef({
+              ...context.repo,
+              ref: 'heads/main',
+            });
+            if (data.object?.sha !== context.sha) {
+              throw new Error('Apply SHA is not current main. Start a fresh Apply from current main; do not rerun the stale run.');
+            }
 
       # Record that a mutation is about to start. This marker survives a
       # failed or cancelled upload/recording step, so the next run cannot

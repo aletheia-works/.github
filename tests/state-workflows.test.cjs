@@ -529,6 +529,35 @@ test('dotgithub caller enables normal OIDC Apply only on trusted main', () => {
   assert.match(backupCaller, /github\.event\.workflow_run\.path == '\.github\/workflows\/dotgithub-terraform-apply\.yml'/);
 });
 
+
+test('dotgithub Plan covers every automatic Apply trigger', () => {
+  const paths = yaml => [...yaml.matchAll(/^      - '([^']+)'$/gm)].map(m => m[1]);
+  const caller = workflow('dotgithub-terraform-apply');
+  const planCaller = workflow('dotgithub-terraform-plan');
+  for (const path of paths(caller)) {
+    if (path !== 'main') assert.ok(paths(planCaller).includes(path), path);
+  }
+});
+
+test('OIDC Apply rejects stale main before minting and again before the pending marker', async () => {
+  const ctx = { ...context, repo: { owner: 'aletheia-works', repo: '.github' }, sha: 'a'.repeat(40) };
+  const names = ['Verify current main before minting tokens', 'Verify current main before marking Apply pending'];
+  for (const name of names) {
+    const check = getRef => stepScript(oidcApply, name)({ rest: { git: { getRef } } }, ctx, {}, {});
+    await check(async params => {
+      assert.deepEqual(params, { ...ctx.repo, ref: 'heads/main' });
+      return { data: { object: { sha: ctx.sha } } };
+    });
+    await assert.rejects(() => check(async () => ({ data: { object: { sha: 'b'.repeat(40) } } })), /not current main/);
+    await assert.rejects(() => check(async () => ({ data: {} })), /not current main/);
+    await assert.rejects(() => check(failApi(503)), /503/);
+  }
+  assert.equal(stepScript(oidcApply, names[0]).toString(), stepScript(oidcApply, names[1]).toString());
+  assert.ok(oidcApply.indexOf('      - name: ' + names[0]) < oidcApply.indexOf('      - name: Mint scoped Variables token'));
+  assert.ok(oidcApply.indexOf('      - name: Prepare saved Plan') < oidcApply.indexOf('      - name: ' + names[1]));
+  assert.ok(oidcApply.indexOf('      - name: ' + names[1]) < oidcApply.indexOf('      - name: Mark apply pending'));
+});
+
 test('OIDC Apply authenticates only from its exact trusted main caller', async () => {
   const step = 'Validate Apply authentication';
   const trusted = {

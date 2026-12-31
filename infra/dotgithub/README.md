@@ -64,6 +64,14 @@ PAT. It saves an encrypted Plan on the runner and applies that exact Plan
 after checking the recorded state pointer. Only a successful Apply and
 encrypted state upload advance the pointer, followed by automatic backup.
 Interrupted Applies retain encrypted partial state for recovery.
+All files that can trigger an automatic Apply also trigger the PR Plan.
+Review the current Plan before merging; Apply computes a fresh Plan on
+main, so drift outside OpenTofu can still differ from the PR result.
+The Apply workflow checks that its SHA is current main before minting
+tokens and again before creating the pending marker. Do not rerun an old
+Apply run: dispatch a fresh run on current main after checking the state.
+If main advances during a running Apply, review the next main run and
+dispatch current main if a required run was cancelled, after reconciliation.
 
 Provider versions are pinned in the committed `.terraform.lock.hcl`.
 Dependabot uses the OpenTofu ecosystem to update provider constraints
@@ -290,6 +298,15 @@ the old PR head is not sufficient. Dispatch a fresh apply only for
 reviewed unapplied changes and confirm its result. If no further apply is
 needed, an owner can close the corresponding apply-failure issue after confirming
 reconciliation and successful backup renewal.
+
+The failed Apply log reports only an exit code, counts, heuristic error classes,
+and allowlisted resource types/actions. It does not expose raw provider
+responses, addresses, or sensitive values. Raw diagnostics and the saved
+Plan are deleted on the runner. Use the sanitized summary, the reviewed
+Plan and private live-resource inspection to diagnose failures. If those
+are insufficient, stop and arrange a separately reviewed private
+investigation; never publish the raw diagnostics or retry uncertain state.
+
 Preserve all available artifacts; recover the passphrase or use a reviewed
 migration rather than discarding state because its key is unavailable.
 

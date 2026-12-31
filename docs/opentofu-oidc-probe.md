@@ -223,8 +223,11 @@ Apply fails or is interrupted. It never advances the pointer until a
 successful Apply and encrypted artifact upload, and it checks ownership
 before clearing the marker. It refuses a missing or unreadable live pointer.
 Plan and raw diagnostics stay on the ephemeral runner and are deleted;
-only the encrypted state can be uploaded. The existing recovery docs and
-legacy workflows for all other modules remain unchanged.
+only the encrypted state can be uploaded. The raw Apply JSON output stays
+private; only counts, heuristic error classes and allowlisted resource types/actions
+are published in logs. Both pre-mint and pre-marker checks require the
+current main SHA, and Apply trigger paths are covered by the PR Plan.
+The recovery docs and legacy workflows for other modules remain unchanged.
 
 The provider scope is checked during Plan, before the pending marker is
 created. Token revocation is retried; if the Variables token cannot be
