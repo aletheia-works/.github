@@ -70,8 +70,10 @@ main, so drift outside OpenTofu can still differ from the PR result.
 Before minting tokens and again before creating the pending marker, Apply
 checks whether main still has exactly the same Apply inputs. Unrelated
 main commits do not block the run, but changed inputs or an unverifiable
-tree stop it before mutation. Re-running an Apply is refused without
-creating a new failure issue. If a required Apply was cancelled, failed,
+tree stop it before mutation. Re-running an Apply checks the pending
+marker with a read-only Variables token, reports unresolved recovery if
+it exists, and refuses all mutation. An already reconciled rerun does
+not file a new failure issue. If a required Apply was cancelled, failed,
 or superseded without a newer successful run, verify the state pointer
 and pending marker, then dispatch a fresh Apply on current main. If a
 pending marker exists, reconcile it first using the recovery procedure

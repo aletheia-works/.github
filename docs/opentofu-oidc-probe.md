@@ -228,9 +228,10 @@ private; only counts, heuristic error classes and allowlisted resource types/act
 are published in logs. Both pre-mint and pre-marker checks require current
 main to have the same Apply inputs, including the entire module tree and
 caller/reusable/scripts. Unrelated changes are permitted; a changed or
-unverifiable input fails closed. Apply reruns are rejected; use a fresh
-current-main run after verifying state. Apply trigger paths are covered by
-the PR Plan.
+unverifiable input fails closed. Apply reruns only inspect the pending
+marker with a read-only token and report unresolved recovery; they cannot
+apply changes. Use a fresh current-main run after verifying state.
+Apply trigger paths are covered by the PR Plan.
 The recovery docs and legacy workflows for other modules remain unchanged.
 
 The provider scope is checked during Plan, before the pending marker is

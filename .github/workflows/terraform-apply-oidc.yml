@@ -46,12 +46,17 @@ jobs:
                 process.env.GITHUB_WORKFLOW_REF !== 'aletheia-works/.github/.github/workflows/dotgithub-terraform-apply.yml@refs/heads/main') {
               throw new Error('OIDC Apply requires the trusted dotgithub main entrypoint');
             }
-            if (process.env.GITHUB_RUN_ATTEMPT !== '1') {
-              throw new Error('Apply reruns are not supported. Inspect any pending marker and follow interrupted-apply recovery if needed; otherwise start a fresh Apply on current main.');
+            const attempt = process.env.GITHUB_RUN_ATTEMPT;
+            if (!/^[1-9][0-9]*$/.test(attempt ?? '')) throw new Error('Invalid Apply attempt');
+            const rerun = attempt !== '1';
+            core.setOutput('rerun', String(rerun));
+            if (rerun) {
+              core.notice('Apply reruns are not supported; checking for a pending marker with read-only access. Inspect and reconcile any existing marker before starting a fresh Apply on current main.');
             }
 
       - name: Verify current main before minting tokens
         id: freshness_before
+        if: steps.auth_guard.outputs.rerun == 'false'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
@@ -102,21 +107,10 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           CLIENT_ID: ${{ vars.BOT_CLIENT_ID }}
+          VARIABLES_ACCESS: ${{ steps.auth_guard.outputs.rerun == 'true' && 'read' || 'write' }}
         with:
           script: |
-            await require('./.github/scripts/opentofu-oidc-variables.cjs').mintVariablesToken({ core, env: process.env, fetch });
-
-      - name: Mint scoped provider token
-        id: app
-        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
-        with:
-          client-id: ${{ vars.BOT_CLIENT_ID }}
-          owner: aletheia-works
-          repositories: .github
-          permission-administration: write
-          permission-actions: read
-          permission-issues: write
-          permission-contents: read
+            await require('./.github/scripts/opentofu-oidc-variables.cjs').mintVariablesToken({ core, env: process.env, fetch, access: process.env.VARIABLES_ACCESS });
 
       # An earlier apply may have mutated remote resources before its
       # encrypted state could be published. Refuse stale-state operations
@@ -140,6 +134,26 @@ jobs:
               return;
             }
             throw new Error(`${name} indicates an unresolved apply. Before editing the marker or pointer, disable and drain the module apply and backup callers; follow the Interrupted apply section of the module README. Reconcile the state and clear the marker only after owner verification.`);
+
+      - name: Refuse Apply rerun after pending check
+        if: steps.auth_guard.outputs.rerun == 'true'
+        working-directory: .
+        run: |
+          echo "::error::Apply reruns are not supported. No pending marker was found. Start a fresh Apply on current main."
+          exit 1
+
+      - name: Mint scoped provider token
+        id: app
+        if: steps.auth_guard.outputs.rerun == 'false'
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.BOT_CLIENT_ID }}
+          owner: aletheia-works
+          repositories: .github
+          permission-administration: write
+          permission-actions: read
+          permission-issues: write
+          permission-contents: read
 
       # A reusable caller must use a fresh run for apply after seed. Do
       # not proceed with stale state or replace an artifact from an earlier
@@ -416,7 +430,9 @@ jobs:
       # issues from human-filed ones that happen to share the label.
       - name: Notify on failure
         if: >-
-          always() && steps.auth_guard.outcome == 'success' && (steps.apply.outcome == 'failure' ||
+          always() && steps.auth_guard.outcome == 'success' &&
+          (steps.auth_guard.outputs.rerun == 'false' || steps.pending_guard.outputs.pending_run_id != '') &&
+          (steps.apply.outcome == 'failure' ||
           steps.apply.outcome == 'cancelled' ||
           steps.require_state.outcome == 'failure' ||
           (contains(fromJSON('["success", "failure", "cancelled"]'), steps.mark_pending.outcome) && steps.clear_pending.outcome != 'success') ||

@@ -615,11 +615,17 @@ test('OIDC Apply authenticates only from its exact trusted main caller', async (
     eventName: 'push',
   };
   const env = { GITHUB_WORKFLOW_REF: 'aletheia-works/.github/.github/workflows/dotgithub-terraform-apply.yml@refs/heads/main', GITHUB_RUN_ATTEMPT: '1' };
-  const check = (ctx, e = env) => stepScript(oidcApply, step)({}, ctx, {}, { env: e });
+  const outputs = {};
+  const core = { setOutput: (k, v) => outputs[k] = v, notice() {} };
+  const check = (ctx, e = env) => stepScript(oidcApply, step)({}, ctx, core, { env: e });
   await check(trusted);
+  assert.equal(outputs.rerun, 'false');
   await check({ ...trusted, eventName: 'workflow_dispatch' });
-  await assert.rejects(() => check(trusted, { ...env, GITHUB_RUN_ATTEMPT: '2' }), /reruns are not supported/);
-  await assert.rejects(() => check(trusted, { ...env, GITHUB_RUN_ATTEMPT: undefined }), /reruns are not supported/);
+  assert.equal(outputs.rerun, 'false');
+  await check(trusted, { ...env, GITHUB_RUN_ATTEMPT: '2' });
+  assert.equal(outputs.rerun, 'true');
+  await assert.rejects(() => check(trusted, { ...env, GITHUB_RUN_ATTEMPT: undefined }), /Invalid Apply attempt/);
+  await assert.rejects(() => check(trusted, { ...env, GITHUB_RUN_ATTEMPT: '0' }), /Invalid Apply attempt/);
   for (const ctx of [
     { ...trusted, repo: { owner: 'fork', repo: '.github' } },
     { ...trusted, repo: { owner: 'aletheia-works', repo: 'other' } },
@@ -629,6 +635,44 @@ test('OIDC Apply authenticates only from its exact trusted main caller', async (
   ]) await assert.rejects(() => check(ctx), /trusted dotgithub main entrypoint/);
   await assert.rejects(() => check(trusted, { ...env, GITHUB_WORKFLOW_REF: 'aletheia-works/.github/.github/workflows/org-terraform-apply.yml@refs/heads/main' }), /trusted dotgithub main entrypoint/);
   assert.ok(oidcApply.indexOf('      - name: ' + step) < oidcApply.indexOf('      - name: Mint scoped Variables token'));
+});
+
+
+test('OIDC reruns read the pending marker but cannot mint provider credentials or apply', async () => {
+  const workflowText = oidcApply;
+  const steps = ['Mint scoped Variables token', 'Guard unresolved apply', 'Refuse Apply rerun after pending check', 'Mint scoped provider token', 'Require a new state artifact', 'Prepare saved Plan', 'Mark apply pending'];
+  for (let i = 1; i < steps.length; i++) {
+    assert.ok(workflowText.indexOf('      - name: ' + steps[i - 1]) < workflowText.indexOf('      - name: ' + steps[i]), steps[i]);
+  }
+  assert.match(stepBlock(workflowText, 'Verify current main before minting tokens'), /if: steps\.auth_guard\.outputs\.rerun == 'false'/);
+  assert.match(stepBlock(workflowText, 'Refuse Apply rerun after pending check'), /if: steps\.auth_guard\.outputs\.rerun == 'true'[\s\S]*?exit 1/);
+  assert.match(stepBlock(workflowText, 'Mint scoped provider token'), /if: steps\.auth_guard\.outputs\.rerun == 'false'/);
+  const mint = 'Mint scoped Variables token';
+  assert.match(stepBlock(workflowText, mint), /VARIABLES_ACCESS: \$\{\{ steps\.auth_guard\.outputs\.rerun == 'true' && 'read' \|\| 'write' \}\}/);
+  for (const access of ['read', 'write']) {
+    let actual = null;
+    await stepScript(workflowText, mint)({}, {}, {}, { env: { VARIABLES_ACCESS: access } }, () => ({
+      mintVariablesToken: async options => { actual = options.access; },
+    }));
+    assert.equal(actual, access);
+  }
+  const pending = 'Guard unresolved apply';
+  const observed = {};
+  const check = actions => stepScript(workflowText, pending)({ rest: { actions } }, context,
+    { setOutput: (key, value) => observed[key] = value },
+    { env: { STATE_RUN_ID_VARIABLE: 'LATEST_APPLY_RUN_ID_DOTGITHUB' } });
+  await check({ getRepoVariable: failApi(404), listRepoVariables: ok });
+  assert.equal(observed.pending_run_id, undefined);
+  await assert.rejects(() => check({ getRepoVariable: failApi(403) }), /403/);
+  await assert.rejects(() => check({ getRepoVariable: get('333') }), /unresolved apply/);
+  assert.equal(observed.pending_run_id, '333');
+  const notify = stepBlock(workflowText, 'Notify on failure');
+  assert.match(notify, /\(steps\.auth_guard\.outputs\.rerun == 'false' \|\| steps\.pending_guard\.outputs\.pending_run_id != ''\)/);
+  const issues = [];
+  await run(workflowText, 'Notify on failure', { WORKING_DIRECTORY: 'infra/dotgithub', PENDING_VARIABLE: 'LATEST_APPLY_RUN_ID_DOTGITHUB', PENDING_RUN_ID: observed.pending_run_id, APPLY_OUTCOME: 'skipped', MARK_PENDING: 'skipped' }, {}, { listForRepo: async () => ({ data: [] }), create: async issue => issues.push(issue) });
+  assert.match(issues[0].body, /blocked before mutation by an earlier unresolved apply/);
+  assert.match(issues[0].body, /inspect run 333.*LATEST_APPLY_RUN_ID_DOTGITHUB_PENDING_APPLY/);
+  assert.match(stepBlock(workflowText, 'Revoke scoped Variables token'), /if: always\(\) && steps\.oidc\.outputs\.token != ''/);
 });
 
 test('OIDC Apply keeps the state writer contract and separate scoped tokens', () => {
