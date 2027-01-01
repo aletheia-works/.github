@@ -223,15 +223,13 @@ jobs:
       - name: Mint central repository provider token
         id: central_app
         if: steps.auth_guard.outputs.rerun == 'false' && steps.auth_guard.outputs.external == 'true'
-        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          CLIENT_ID: ${{ vars.BOT_CLIENT_ID }}
+          SOURCE_REPOSITORY: ${{ inputs.module }}
         with:
-          client-id: ${{ vars.BOT_CLIENT_ID }}
-          owner: aletheia-works
-          repositories: ${{ inputs.module }}
-          permission-administration: write
-          permission-actions: read
-          permission-issues: write
-          permission-contents: read
+          script: |
+            await require('./.github/scripts/opentofu-oidc-variables.cjs').mintRepositoryProviderToken({core, env: process.env, fetch, repository: process.env.SOURCE_REPOSITORY, access: 'write'});
 
       # A reusable caller must use a fresh run for apply after seed. Do
       # not proceed with stale state or replace an artifact from an earlier
@@ -682,6 +680,30 @@ jobs:
             dotgithub|github-org|paludarium|formicarium|vivarium|coi-serviceworker) rm -rf -- "$TEMP_DIR/$APPLY_MODULE-oidc-apply" ;;
             *) exit 1 ;;
           esac
+
+      - name: Revoke central repository provider token
+        # A completed state publication must still trigger its backup if token cleanup is unconfirmed.
+        continue-on-error: ${{ steps.apply.outcome == 'success' && steps.publish_pointer.outcome == 'success' && steps.clear_pending.outcome == 'success' }}
+        if: always() && steps.central_app.outputs.token != ''
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          PROVIDER_TOKEN: ${{ steps.central_app.outputs.token }}
+        with:
+          script: |
+            const { revokeVariablesToken } = require('./.github/scripts/opentofu-oidc-variables.cjs');
+            for (let attempt = 1; attempt <= 3; attempt++) {
+              try {
+                await revokeVariablesToken({ core, token: process.env.PROVIDER_TOKEN, fetch });
+                return;
+              } catch {
+                if (attempt < 3) {
+                  await new Promise(resolve => setTimeout(resolve, attempt * 1000));
+                }
+              }
+            }
+            core.warning('provider token revocation could not be confirmed; the short-lived token expires automatically. Inspect this cleanup step.');
+            throw new Error('provider token revocation unconfirmed');
+
 
       - name: Revoke scoped Variables token
         # A completed state publication must still trigger its backup if token cleanup is unconfirmed.
