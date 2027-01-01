@@ -150,6 +150,7 @@ test('Plan pointer is read-only, checks pending marker, and rejects stale or inv
   for (const [operation, variable, artifact, directory] of [
     ['plan-github-org', 'LATEST_APPLY_RUN_ID', 'terraform-state', 'infra/github-org'],
     ['plan-dotgithub', 'LATEST_APPLY_RUN_ID_DOTGITHUB', 'terraform-state-dotgithub', 'infra/dotgithub'],
+    ['plan-coi-serviceworker', 'LATEST_APPLY_RUN_ID_COI_SERVICEWORKER', 'terraform-state-coi-serviceworker', 'infra/repositories/coi-serviceworker'],
   ]) {
     const calls = [], outputs = {};
     const core = { setOutput: (k, v) => { outputs[k] = v; }, info() {} };
@@ -177,6 +178,7 @@ test('Plan pointer is read-only, checks pending marker, and rejects stale or inv
     await assert.rejects(check({ expected: '999' }), /changed during plan/);
   }
   await assert.rejects(readPlanPointer({ core: {}, env: { PLAN_OPERATION: '__proto__', VARIABLES_TOKEN: token }, fetch: async () => { throw new Error('Unexpected request'); } }), /Unexpected Plan target/);
+  await assert.rejects(readPlanPointer({ core: {}, env: { PLAN_OPERATION: 'plan-paludarium', VARIABLES_TOKEN: token }, fetch: async () => { throw new Error('Unexpected request'); } }), /not completed/);
 });
 
 test('queued local Plan ignores old vars context and rejects state changes or a concurrent Apply', async () => {

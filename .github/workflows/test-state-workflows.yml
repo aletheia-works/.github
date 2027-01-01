@@ -7,6 +7,9 @@ on:
       - ".github/workflows/opentofu-seed.yml"
       - ".github/workflows/terraform-state-migration.yml"
       - ".github/workflows/opentofu-operations.yml"
+      - ".github/workflows/opentofu-repositories.yml"
+      - ".github/scripts/opentofu-repository-operations.cjs"
+      - "tests/opentofu-repository-operations.test.cjs"
       - "infra/repositories/**"
       - ".github/scripts/opentofu-state-migration.cjs"
       - "tests/opentofu-state-migration.test.cjs"
@@ -42,6 +45,9 @@ on:
       - ".github/workflows/opentofu-seed.yml"
       - ".github/workflows/terraform-state-migration.yml"
       - ".github/workflows/opentofu-operations.yml"
+      - ".github/workflows/opentofu-repositories.yml"
+      - ".github/scripts/opentofu-repository-operations.cjs"
+      - "tests/opentofu-repository-operations.test.cjs"
       - "infra/repositories/**"
       - ".github/scripts/opentofu-state-migration.cjs"
       - "tests/opentofu-state-migration.test.cjs"
@@ -87,7 +93,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: node --test tests/state-workflows.test.cjs tests/opentofu-oidc-plan.test.cjs tests/opentofu-oidc-variables.test.cjs tests/opentofu-oidc-seed.test.cjs tests/opentofu-state-migration.test.cjs
+      - run: node --test tests/state-workflows.test.cjs tests/opentofu-oidc-plan.test.cjs tests/opentofu-oidc-variables.test.cjs tests/opentofu-oidc-seed.test.cjs tests/opentofu-state-migration.test.cjs tests/opentofu-repository-operations.test.cjs
       - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
         with:
           tofu_version: latest

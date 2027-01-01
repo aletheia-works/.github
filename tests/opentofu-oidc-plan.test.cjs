@@ -134,10 +134,23 @@ test('denied or errored authorization stays quiet; first authorized failure is e
   assert.doesNotMatch(f.writes[2].body, /No changes/);
 });
 
+test('migrated repository Plan comments stay independent and inactive roots cannot publish', async () => {
+  const f = fixture();
+  await f.publish();
+  await f.publish({ PLAN_MODULE: 'coi-serviceworker', PLAN_COUNTS: 'no-op=18' });
+  assert.match(f.writes[1].body, /infra\/repositories\/coi-serviceworker/);
+  assert.match(f.writes[1].body, /tofu-oidc-plan:coi-serviceworker:/);
+  await f.publish({ PLAN_MODULE: 'coi-serviceworker', GITHUB_RUN_NUMBER: '13', PLAN_EXIT_CODE: '2', PLAN_COUNTS: 'update=1' });
+  assert.equal(f.writes[2].comment_id, f.comments[1].id);
+  await assert.rejects(f.publish({ PLAN_MODULE: 'paludarium' }), /Invalid local OIDC Plan identity/);
+});
 test('production Plan uses scoped OIDC tokens, live state and trusted helper files, never PAT or raw Plan artifact', () => {
   assert.match(workflow, /pull_request_target:\n    branches: \[main\]/);
   assert.match(workflow, /queue: max/);
-  assert.match(workflow, /matrix:\n        module: \[github-org, dotgithub\]/);
+  assert.match(workflow, /matrix:\n        module: \$\{\{ fromJSON\(needs\.targets\.outputs\.modules\) \}\}/);
+  assert.match(workflow, /JSON.stringify\(\['github-org', 'dotgithub', \.\.\.activeModules\(\)\]\)/);
+  assert.match(workflow, /Mint migrated repository Plan token[\s\S]*?access: 'read'/);
+  assert.match(workflow, /Revoke repository Plan token[\s\S]*?revokeVariablesToken/);
   assert.doesNotMatch(workflow, /TF_TOKEN_GITHUB|private-key:|upload-artifact|tofu apply/);
   assert.match(workflow, /permission-members: read/);
   assert.match(workflow, /access: 'read'/);

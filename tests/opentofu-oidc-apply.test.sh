@@ -131,7 +131,11 @@ if [[ "$module" == paludarium ]]; then
   grep -Fq 'Central initial Apply requires no-change mode' "$tmp/rejected.log"
   cmp terraform.tfstate "$tmp/before-drift"
   echo 'PASS: central first Apply cannot enable normal mode'
-  exit 0
+  # Now exercise the separately trusted routine entrypoint with the same
+  # synthetic drift; it must reject first-proof mode and accept normal mode.
+  export GITHUB_WORKFLOW_REF=aletheia-works/.github/.github/workflows/opentofu-repositories.yml@refs/heads/main
+  expect_fail bash "$script" prepare
+  grep -Fq 'Routine central Apply requires normal mode' "$tmp/rejected.log"
 fi
 
 # Normal mode can apply the exact saved Plan once explicitly enabled.

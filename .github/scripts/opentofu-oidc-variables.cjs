@@ -124,7 +124,16 @@ async function readPlanPointer({ core, env, fetch, requireExpected = false }) {
     'plan-github-org': { variable: 'LATEST_APPLY_RUN_ID', artifact: 'terraform-state', directory: 'infra/github-org' },
     'plan-dotgithub': { variable: 'LATEST_APPLY_RUN_ID_DOTGITHUB', artifact: 'terraform-state-dotgithub', directory: 'infra/dotgithub' },
   };
+  for (const module of ['paludarium', 'formicarium', 'vivarium', 'coi-serviceworker']) {
+    target['plan-' + module] = {
+      variable: 'LATEST_APPLY_RUN_ID_' + module.toUpperCase().replaceAll('-', '_'),
+      artifact: 'terraform-state-' + module, directory: 'infra/repositories/' + module,
+    };
+  }
   if (!Object.hasOwn(target, env.PLAN_OPERATION) || !env.VARIABLES_TOKEN) throw new Error('Unexpected Plan target');
+  if (!['plan-github-org', 'plan-dotgithub'].includes(env.PLAN_OPERATION)) {
+    require('./opentofu-repository-operations.cjs').sourceRun(env.PLAN_OPERATION.slice(5));
+  }
   const { variable, artifact, directory } = target[env.PLAN_OPERATION];
   const marker = await request(fetch, 'GET', variables + '/' + variable + '_PENDING_APPLY', env.VARIABLES_TOKEN, [200, 404]);
   if (marker.status !== 404) throw new Error('Unresolved apply; refusing to plan');
