@@ -1,6 +1,6 @@
 name: Terraform Apply (OIDC)
 
-# Local-only Apply for the two trusted organization repository callers.
+# Apply for the trusted local and central repository callers.
 # Each module keeps its own state writer and exact federation policy.
 on:
   workflow_call:
@@ -60,16 +60,22 @@ jobs:
             };
             const external = ['paludarium', 'formicarium', 'vivarium', 'coi-serviceworker'].includes(module);
             if (!Object.hasOwn(targets, module) && !external) throw new Error('Unknown Apply module');
+            const initial = external && process.env.GITHUB_WORKFLOW_REF === 'aletheia-works/.github/.github/workflows/opentofu-seed.yml@refs/heads/main';
             const target = external ? {
               directory: 'infra/repositories/' + module,
-              caller: '.github/workflows/opentofu-seed.yml',
+              caller: initial ? '.github/workflows/opentofu-seed.yml' : '.github/workflows/opentofu-repositories.yml',
               pointer: 'LATEST_APPLY_RUN_ID_' + module.toUpperCase().replaceAll('-', '_'),
               artifact: 'terraform-state-' + module,
             } : targets[module];
-            if (external && (context.eventName !== 'workflow_dispatch' ||
+            if (initial && (context.eventName !== 'workflow_dispatch' ||
                 context.payload.inputs?.operation !== 'apply-central' ||
                 context.payload.inputs?.module !== module || process.env.REQUIRE_NO_CHANGES !== 'true')) {
               throw new Error('Initial central Apply requires exact manual no-change verification.');
+            }
+            if (external && !initial && (process.env.REQUIRE_NO_CHANGES !== 'false' ||
+                !(context.eventName === 'push' || (context.eventName === 'workflow_dispatch' &&
+                  context.payload.inputs?.operation === 'apply' && context.payload.inputs?.module === module)))) {
+              throw new Error('Routine central Apply requires the reviewed main entrypoint.');
             }
             if (context.repo.owner !== 'aletheia-works' || context.repo.repo !== '.github' ||
                 context.ref !== 'refs/heads/main' || !['push', 'workflow_dispatch'].includes(context.eventName) ||
@@ -81,6 +87,7 @@ jobs:
             core.setOutput('pointer', target.pointer);
             core.setOutput('artifact', target.artifact);
             core.setOutput('external', String(external));
+            core.setOutput('initial', String(initial));
             const attempt = process.env.GITHUB_RUN_ATTEMPT;
             if (!/^[1-9][0-9]*$/.test(attempt ?? '')) throw new Error('Invalid Apply attempt');
             const rerun = attempt !== '1';
@@ -111,7 +118,10 @@ jobs:
               '.github/scripts/opentofu-oidc-apply.sh',
               '.github/scripts/opentofu-oidc-variables.cjs',
             ];
-            if (process.env.CALLER_PATH === '.github/workflows/opentofu-seed.yml') inputs.push('.github/workflows/opentofu-operations.yml', '.github/scripts/opentofu-state-migration.cjs', '.github/scripts/opentofu-oidc-seed.cjs');
+            if (['.github/workflows/opentofu-seed.yml', '.github/workflows/opentofu-repositories.yml'].includes(process.env.CALLER_PATH)) {
+              inputs.push('.github/workflows/opentofu-operations.yml', '.github/scripts/opentofu-state-migration.cjs', '.github/scripts/opentofu-oidc-seed.cjs');
+              if (process.env.CALLER_PATH === '.github/workflows/opentofu-repositories.yml') inputs.push('.github/scripts/opentofu-repository-operations.cjs');
+            }
             const fingerprint = async sha => {
               const { data: commit } = await github.rest.git.getCommit({ ...context.repo, commit_sha: sha });
               const { data: tree } = await github.rest.git.getTree({ ...context.repo, tree_sha: commit.tree.sha, recursive: 'true' });
@@ -141,9 +151,19 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
+      - name: Require completed repository cutover
+        id: routine
+        if: steps.auth_guard.outputs.external == 'true' && steps.auth_guard.outputs.initial == 'false' && steps.auth_guard.outputs.rerun == 'false'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          MODULE: ${{ inputs.module }}
+        with:
+          script: |
+            core.setOutput('source_run', require('./.github/scripts/opentofu-repository-operations.cjs').sourceRun(process.env.MODULE));
+
       - name: Mint central Apply membership token
         id: central_members
-        if: steps.auth_guard.outputs.external == 'true' && steps.auth_guard.outputs.rerun == 'false'
+        if: steps.auth_guard.outputs.external == 'true' && steps.auth_guard.outputs.rerun == 'false' && github.event_name == 'workflow_dispatch'
         uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.BOT_CLIENT_ID }}
@@ -152,7 +172,7 @@ jobs:
           permission-members: read
 
       - name: Require active Owner for central Apply
-        if: steps.auth_guard.outputs.external == 'true' && steps.auth_guard.outputs.rerun == 'false'
+        if: steps.auth_guard.outputs.external == 'true' && steps.auth_guard.outputs.rerun == 'false' && github.event_name == 'workflow_dispatch'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           github-token: ${{ steps.central_members.outputs.token }}
@@ -334,12 +354,13 @@ jobs:
         env:
           SOURCE_REPOSITORY: ${{ inputs.module }}
           VARIABLES_TOKEN: ${{ steps.central_source_vars.outputs.token }}
+          EXPECTED_RUN_ID: ${{ steps.routine.outputs.source_run }}
         with:
           script: |
-            await require('./.github/scripts/opentofu-oidc-variables.cjs').readMigrationPointer({core, env: process.env, fetch});
+            await require('./.github/scripts/opentofu-oidc-variables.cjs').readMigrationPointer({core, env: process.env, fetch, requireExpected: process.env.EXPECTED_RUN_ID !== ''});
 
       - name: Verify retired source artifact
-        if: steps.auth_guard.outputs.external == 'true'
+        if: steps.auth_guard.outputs.initial == 'true'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           SOURCE_REPOSITORY: ${{ inputs.module }}
@@ -353,7 +374,7 @@ jobs:
             await migration.inspectSourceArtifact({github, core, env: process.env});
 
       - name: Download retired source encrypted state
-        if: steps.auth_guard.outputs.external == 'true'
+        if: steps.auth_guard.outputs.initial == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           repository: aletheia-works/${{ inputs.module }}
@@ -364,7 +385,7 @@ jobs:
 
       - name: Require identical adopted state before initial Apply
         id: initial_bytes
-        if: steps.auth_guard.outputs.external == 'true'
+        if: steps.auth_guard.outputs.initial == 'true'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           SOURCE_REPOSITORY: ${{ inputs.module }}
@@ -401,7 +422,10 @@ jobs:
               '.github/scripts/opentofu-oidc-apply.sh',
               '.github/scripts/opentofu-oidc-variables.cjs',
             ];
-            if (process.env.CALLER_PATH === '.github/workflows/opentofu-seed.yml') inputs.push('.github/workflows/opentofu-operations.yml', '.github/scripts/opentofu-state-migration.cjs', '.github/scripts/opentofu-oidc-seed.cjs');
+            if (['.github/workflows/opentofu-seed.yml', '.github/workflows/opentofu-repositories.yml'].includes(process.env.CALLER_PATH)) {
+              inputs.push('.github/workflows/opentofu-operations.yml', '.github/scripts/opentofu-state-migration.cjs', '.github/scripts/opentofu-oidc-seed.cjs');
+              if (process.env.CALLER_PATH === '.github/workflows/opentofu-repositories.yml') inputs.push('.github/scripts/opentofu-repository-operations.cjs');
+            }
             const fingerprint = async sha => {
               const { data: commit } = await github.rest.git.getCommit({ ...context.repo, commit_sha: sha });
               const { data: tree } = await github.rest.git.getTree({ ...context.repo, tree_sha: commit.tree.sha, recursive: 'true' });

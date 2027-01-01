@@ -49,11 +49,12 @@ required installation permissions are accepted.
    are manual apart from the first Apply's dispatch; renew with
    backup-central before expiry. This Apply is only the initial cutover
    proof; do not repeat it after verifying successful publication.
-   Routine central Apply and scheduled Backup are not yet deployed.
-   Keep the repository's GitHub infrastructure configuration frozen
-   until the separate routine central Apply workflow is deployed and
-   verified; do not resume the old writers. During this interval,
-   changes to that configuration cannot be applied. A
+   Routine central Apply and scheduled Backup are enabled for a
+   repository only after its initial proof and reviewed registry entry.
+   Keep its GitHub infrastructure configuration frozen until routine
+   central Apply and backup are deployed and verified; do not resume
+   the old writers. During this interval, configuration changes cannot
+   be applied. A
    later encrypted-byte mismatch can be expected after publication, but
    if the initial publication is unverified, reconcile both states
    before trying again. An unresolved pending marker still requires
@@ -64,6 +65,22 @@ required installation permissions are accepted.
    are active or restore stale source state after a central Apply. If adoption
    reports a pointer readback failure, inspect the central pointer and
    artifact before retrying.
+
+## Routine central operations
+
+The reviewed registry in .github/scripts/opentofu-repository-operations.cjs
+lists only repositories with a verified initial Apply and backup, and
+records each frozen source pointer. Add a repository to it only after
+that proof. The main-only OpenTofu Repositories (OIDC) workflow handles
+changes to active roots, manual operations and weekly backup renewal.
+The signed-owner Plan workflow uses the trusted base registry, with
+separate scoped tokens and encrypted state for each root.
+
+Register the OIDC policy for the new workflow on main with push,
+schedule and workflow_dispatch only, and verify a fresh manual normal
+Apply and backup before releasing the configuration freeze. Old source
+writers remain disabled and their state pointers are retained until the
+later retirement procedure is reviewed.
 
 Shared modules can follow after the unchanged roots are safely transferred.
 Any resource address moves must be reviewed and preserve the live objects.

@@ -1,0 +1,96 @@
+name: OpenTofu Repositories (OIDC)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'infra/repositories/**'
+  schedule:
+    - cron: '15 3 * * 1'
+  workflow_dispatch:
+    inputs:
+      module:
+        description: Migrated repository
+        type: choice
+        options: [coi-serviceworker, paludarium, formicarium, vivarium]
+        default: coi-serviceworker
+      operation:
+        description: Apply reviewed configuration or renew state
+        type: choice
+        options: [apply, backup]
+        default: backup
+
+permissions: {}
+
+# Queue routine triggers rather than letting a backup replace a queued
+# Apply. The reusable jobs retain their per-root state-writer lock.
+# Invalid reruns do not join the legitimate routine queue.
+concurrency:
+  group: ${{ github.repository == 'aletheia-works/.github' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && 'opentofu-repositories-caller' || format('opentofu-repositories-rerun-{0}', github.run_id) }}
+  queue: max
+
+jobs:
+  select:
+    if: github.repository == 'aletheia-works/.github' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      modules: ${{ steps.targets.outputs.modules }}
+      operation: ${{ steps.targets.outputs.operation }}
+      has_targets: ${{ steps.targets.outputs.has_targets }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select migrated repositories
+        id: targets
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const { execFileSync } = require('node:child_process');
+            const { select } = require('./.github/scripts/opentofu-repository-operations.cjs');
+            let changed = [];
+            if (context.eventName === 'push') {
+              const before = context.payload.before;
+              if (!/^[0-9a-f]{40}$/.test(before ?? '') || !/^[0-9a-f]{40}$/.test(context.sha) || /^0+$/.test(before)) {
+                throw new Error('Cannot establish exact changed roots for this push.');
+              }
+              changed = execFileSync('git', ['diff', '--name-only', '-z', before, context.sha, '--', 'infra/repositories'], { encoding: 'utf8' }).split('\x00').filter(Boolean);
+            }
+            const targets = select({event: context.eventName, module: context.payload.inputs?.module, operation: context.payload.inputs?.operation, changed});
+            core.setOutput('modules', JSON.stringify(targets.modules));
+            core.setOutput('operation', targets.operation);
+            core.setOutput('has_targets', String(targets.modules.length > 0));
+
+  operate:
+    if: needs.select.outputs.has_targets == 'true' && github.run_attempt == 1
+    needs: select
+    strategy:
+      fail-fast: false
+      matrix:
+        module: ${{ fromJSON(needs.select.outputs.modules) }}
+    permissions:
+      contents: read
+      actions: write
+      issues: write
+      id-token: write
+    uses: ./.github/workflows/opentofu-operations.yml
+    with:
+      module: ${{ matrix.module }}
+      operation: ${{ needs.select.outputs.operation }}
+    secrets:
+      TF_STATE_PASSPHRASE: ${{ secrets.TF_STATE_PASSPHRASE }}
+
+  reject-rerun:
+    if: github.repository == 'aletheia-works/.github' && github.ref == 'refs/heads/main' && github.run_attempt != 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - run: |
+          echo "::error::Start a fresh central operation on main; do not rerun a state writer."
+          exit 1

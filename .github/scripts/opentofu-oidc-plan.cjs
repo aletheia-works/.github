@@ -2,7 +2,7 @@
 // this module from the proposed checkout.
 const repository = 'aletheia-works/.github';
 const caller = repository + '/.github/workflows/opentofu-plan.yml@refs/heads/main';
-const modules = new Set(['github-org', 'dotgithub']);
+const modules = new Set(['github-org', 'dotgithub', ...require('./opentofu-repository-operations.cjs').activeModules()]);
 const sha = /^[0-9a-f]{40}$/;
 const number = /^[1-9][0-9]*$/;
 const same = (a, b) => typeof a === 'string' && typeof b === 'string' && a.toLowerCase() === b.toLowerCase();
@@ -62,8 +62,8 @@ async function authorize({ github, context, core, env }) {
   core.setOutput('allowed', 'true');
 }
 
-const heading = module => '## OpenTofu OIDC Plan (infra/' + module + ')';
-const oidcMarker = /(?:^|\n)<!-- tofu-oidc-plan:(github-org|dotgithub):([0-9a-f]{40}):([1-9][0-9]*):([1-9][0-9]*) -->(?=\n|$)/g;
+const heading = module => '## OpenTofu OIDC Plan (infra/' + (['github-org', 'dotgithub'].includes(module) ? module : 'repositories/' + module) + ')';
+const oidcMarker = /(?:^|\n)<!-- tofu-oidc-plan:(github-org|dotgithub|coi-serviceworker|paludarium|formicarium|vivarium):([0-9a-f]{40}):([1-9][0-9]*):([1-9][0-9]*) -->(?=\n|$)/g;
 const countsPattern = /^(?:(?:no-op|read|create|update|delete|forget|create\+delete|delete\+create|create\+forget|forget\+create)=[0-9]+)(?:, (?:no-op|read|create|update|delete|forget|create\+delete|delete\+create|create\+forget|forget\+create)=[0-9]+)*$/;
 
 const detailPattern = /^(?:data\.)?[A-Za-z_][A-Za-z0-9_-]*\.[A-Za-z_][A-Za-z0-9_-]* (?:import\+)?(?:no-op|read|create|update|delete|forget|create\+delete|delete\+create|create\+forget|forget\+create)=[1-9][0-9]*$/;

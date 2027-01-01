@@ -1,7 +1,7 @@
 name: OpenTofu Operations
 
-# During the state cutover, invoke only through the existing main-only Seed
-# policy. Add the normal top-level triggers after independent first proof.
+# Initial cutover uses Seed; routine operations use the separate trusted
+# main-only repositories entrypoint.
 
 on:
   workflow_call:
@@ -20,7 +20,7 @@ permissions: {}
 
 jobs:
   apply:
-    if: inputs.operation == 'apply-central'
+    if: inputs.operation == 'apply-central' || inputs.operation == 'apply'
     permissions:
       contents: read
       actions: write
@@ -29,14 +29,14 @@ jobs:
     uses: ./.github/workflows/terraform-apply-oidc.yml
     with:
       module: ${{ inputs.module }}
-      require_no_changes: true
+      require_no_changes: ${{ inputs.operation == 'apply-central' }}
     secrets:
       TF_STATE_PASSPHRASE: ${{ secrets.TF_STATE_PASSPHRASE }}
 
   # Backup is a fresh workflow run, never a second attempt to publish
   # the same artifact from the Apply run.
   request-backup:
-    if: always() && github.run_attempt == 1 && needs.apply.outputs.state_published == 'true' && inputs.operation == 'apply-central'
+    if: always() && github.run_attempt == 1 && needs.apply.outputs.state_published == 'true' && (inputs.operation == 'apply-central' || inputs.operation == 'apply')
     needs: apply
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -49,18 +49,27 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           MODULE: ${{ inputs.module }}
+          OPERATION: ${{ inputs.operation }}
         with:
           script: |
             if (!['paludarium', 'formicarium', 'vivarium', 'coi-serviceworker'].includes(process.env.MODULE) ||
                 context.repo.owner !== 'aletheia-works' || context.repo.repo !== '.github' ||
-                context.ref !== 'refs/heads/main' || context.eventName !== 'workflow_dispatch' ||
-                process.env.GITHUB_WORKFLOW_REF !== 'aletheia-works/.github/.github/workflows/opentofu-seed.yml@refs/heads/main' ||
-                context.payload.inputs?.operation !== 'apply-central' || context.payload.inputs?.module !== process.env.MODULE) {
+                context.ref !== 'refs/heads/main') {
+              throw new Error('Unexpected central backup dispatch');
+            }
+            const initial = process.env.OPERATION === 'apply-central' && context.eventName === 'workflow_dispatch' &&
+              process.env.GITHUB_WORKFLOW_REF === 'aletheia-works/.github/.github/workflows/opentofu-seed.yml@refs/heads/main' &&
+              context.payload.inputs?.operation === 'apply-central' && context.payload.inputs?.module === process.env.MODULE;
+            const routine = process.env.OPERATION === 'apply' &&
+              process.env.GITHUB_WORKFLOW_REF === 'aletheia-works/.github/.github/workflows/opentofu-repositories.yml@refs/heads/main' &&
+              (context.eventName === 'push' || (context.eventName === 'workflow_dispatch' &&
+                context.payload.inputs?.operation === 'apply' && context.payload.inputs?.module === process.env.MODULE));
+            if (!initial && !routine) {
               throw new Error('Unexpected central backup dispatch');
             }
             await github.rest.actions.createWorkflowDispatch({
-              ...context.repo, workflow_id: 'opentofu-seed.yml', ref: 'main',
-              inputs: { module: process.env.MODULE, operation: 'backup-central' },
+              ...context.repo, workflow_id: initial ? 'opentofu-seed.yml' : 'opentofu-repositories.yml', ref: 'main',
+              inputs: { module: process.env.MODULE, operation: initial ? 'backup-central' : 'backup' },
             });
 
       - name: Report backup dispatch failure
@@ -73,11 +82,11 @@ jobs:
             await github.rest.issues.create({
               ...context.repo,
               title: 'Central state backup dispatch failed: ' + process.env.MODULE,
-              body: 'The Apply published state, but the automatic backup dispatch failed. Verify the current pointer and dispatch a fresh backup-central run before the encrypted artifact expires. Run: ' + context.runId,
+              body: 'The Apply published state, but the automatic backup dispatch failed. Verify the current pointer and dispatch a fresh backup for the module (backup-central during cutover) before the encrypted artifact expires. Run: ' + context.runId,
             });
 
   backup:
-    if: inputs.operation == 'backup-central'
+    if: inputs.operation == 'backup-central' || inputs.operation == 'backup'
     permissions:
       contents: read
       actions: write

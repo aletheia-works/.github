@@ -476,6 +476,13 @@ test('backup OIDC authentication binds each trusted main caller to its own state
     await assert.rejects(() => step({}, context, {}, { env: { ...env, STATE_ARTIFACT_NAME: 'terraform-state' } }), /Unexpected OIDC state target/);
     await assert.rejects(() => step({}, { ...context, payload: { inputs: { operation: 'apply-central', module } } }, {}, { env }), /trusted main-only/);
     await assert.rejects(() => step({}, { ...context, eventName: 'pull_request_target' }, {}, { env }), /trusted main-only/);
+    const routineEnv = { ...env, GITHUB_WORKFLOW_REF: 'aletheia-works/.github/.github/workflows/opentofu-repositories.yml@refs/heads/main' };
+    const routine = { ...context, payload: { inputs: { operation: 'backup', module } } };
+    await step({}, routine, {}, { env: routineEnv });
+    await step({}, { ...routine, eventName: 'schedule', payload: {} }, {}, { env: routineEnv });
+    await assert.rejects(() => step({}, routine, {}, { env: { ...routineEnv, GITHUB_RUN_ATTEMPT: '2' } }), /routine central backup/);
+    await assert.rejects(() => step({}, { ...routine, payload: { inputs: { operation: 'apply', module } } }, {}, { env: routineEnv }), /routine central backup/);
+    await assert.rejects(() => step({}, { ...routine, eventName: 'push' }, {}, { env: routineEnv }), /routine central backup/);
   }
 });
 
@@ -512,7 +519,7 @@ test('both existing local callers own all backup events without PAT fallback; th
 
 test('OIDC and legacy backup retain identical state guards and artifact handling', () => {
   assert.match(backup, /group: \$\{\{ inputs\.state_artifact_name \}\}\s+cancel-in-progress: false/);
-  assert.match(oidcBackup, /group: \$\{\{ github\.run_attempt != 1 && github\.event_name == 'workflow_dispatch' && github\.event\.inputs\.operation == 'backup-central' && format\('central-backup-rerun-\{0\}', github\.run_id\) \|\| inputs\.state_artifact_name \}\}\s+cancel-in-progress: false/);
+  assert.match(oidcBackup, /group: \$\{\{ github\.run_attempt != 1 && \(github\.event\.inputs\.operation == 'backup-central' \|\| startsWith\(github\.workflow_ref, 'aletheia-works\/\.github\/\.github\/workflows\/opentofu-repositories\.yml@'\)\) && format\('central-backup-rerun-\{0\}', github\.run_id\) \|\| inputs\.state_artifact_name \}\}\s+cancel-in-progress: false/);
   for (const step of [
     'Warn about unresolved apply', 'Require a new state artifact',
     'Resolve the run holding the state', 'Point the run-id variable at this run',
@@ -672,6 +679,18 @@ test('OIDC Apply authenticates only from its exact trusted main caller', async (
   await assert.rejects(() => check(dispatch, { ...central, REQUIRE_NO_CHANGES: 'false' }), /exact manual no-change/);
   await assert.rejects(() => check({ ...dispatch, payload: { inputs: { operation: 'backup-central', module: 'vivarium' } } }, central), /exact manual no-change/);
   await assert.rejects(() => check(trusted, central), /exact manual no-change/);
+  const routine = { ...central, APPLY_MODULE: 'coi-serviceworker', REQUIRE_NO_CHANGES: 'false', GITHUB_WORKFLOW_REF: 'aletheia-works/.github/.github/workflows/opentofu-repositories.yml@refs/heads/main' };
+  await check(trusted, routine);
+  assert.equal(outputs.initial, 'false');
+  assert.equal(outputs.pointer, 'LATEST_APPLY_RUN_ID_COI_SERVICEWORKER');
+  const manual = { ...trusted, eventName: 'workflow_dispatch', payload: { inputs: { operation: 'apply', module: 'coi-serviceworker' } } };
+  await check(manual, routine);
+  await assert.rejects(() => check(manual, { ...routine, REQUIRE_NO_CHANGES: 'true' }), /Routine central Apply/);
+  await assert.rejects(() => check({ ...manual, payload: { inputs: { operation: 'backup', module: 'coi-serviceworker' } } }, routine), /Routine central Apply/);
+  await assert.rejects(() => check({ ...trusted, eventName: 'schedule' }, routine), /Routine central Apply/);
+  assert.match(stepBlock(oidcApply, 'Require completed repository cutover'), /sourceRun/);
+  assert.ok(oidcApply.indexOf('Require completed repository cutover') < oidcApply.indexOf('Mint scoped Variables token'));
+  assert.match(stepBlock(oidcApply, 'Require identical adopted state before initial Apply'), /if: steps.auth_guard.outputs.initial == 'true'/);
   for (const module of ['unknown', '__proto__', 'constructor', '../dotgithub']) await assert.rejects(() => check(trusted, { ...env, APPLY_MODULE: module }), /Unknown Apply module/);
   assert.ok(oidcApply.indexOf('      - name: ' + step) < oidcApply.indexOf('      - name: Mint scoped Variables token'));
 });

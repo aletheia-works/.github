@@ -8,6 +8,7 @@ fail() { printf '::error::%s (raw response withheld).\n' "$1"; exit 1; }
 [[ "${GITHUB_REPOSITORY:-}" == 'aletheia-works/.github' &&
    "${GITHUB_REF:-}" == 'refs/heads/main' ]] || fail 'Unexpected Apply entrypoint'
 central_seed=false
+central_routine=false
 case "${GITHUB_WORKFLOW_REF:-}" in
   aletheia-works/.github/.github/workflows/dotgithub-terraform-apply.yml@refs/heads/main)
     module=dotgithub
@@ -24,6 +25,13 @@ case "${GITHUB_WORKFLOW_REF:-}" in
       *) fail 'Unexpected central Apply target' ;;
     esac
     [[ "${GITHUB_EVENT_NAME:-}" == workflow_dispatch ]] || fail 'Central Apply requires manual dispatch'
+    ;;
+  aletheia-works/.github/.github/workflows/opentofu-repositories.yml@refs/heads/main)
+    central_routine=true
+    case "${APPLY_MODULE:-}" in
+      paludarium|formicarium|vivarium|coi-serviceworker) module="$APPLY_MODULE"; expected_scope="aletheia-works/$module" ;;
+      *) fail 'Unexpected central Apply target' ;;
+    esac
     ;;
   *) fail 'Unexpected Apply entrypoint' ;;
 esac
@@ -71,6 +79,7 @@ case "${1:-}" in
     [[ "$repos" == "$expected_scope" ]] || fail 'Unexpected Apply token repository scope'
     [[ "${REQUIRE_NO_CHANGES:-}" == true || "${REQUIRE_NO_CHANGES:-}" == false ]] || fail 'Invalid no-change gate'
     [[ "$central_seed" == false || "$REQUIRE_NO_CHANGES" == true ]] || fail 'Central initial Apply requires no-change mode'
+    [[ "$central_routine" == false || "$REQUIRE_NO_CHANGES" == false ]] || fail 'Routine central Apply requires normal mode'
     mkdir -m 700 "$plan_dir" || fail 'Saved Plan directory already exists'
     if ! tofu init -input=false -lockfile=readonly -no-color > "$plan_dir/init.log" 2>&1; then
       fail 'OpenTofu initialization failed'

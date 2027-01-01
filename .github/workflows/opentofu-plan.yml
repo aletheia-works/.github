@@ -7,6 +7,9 @@ on:
     paths:
       - 'infra/github-org/**'
       - 'infra/dotgithub/**'
+      - 'infra/repositories/**'
+      - '.github/workflows/opentofu-repositories.yml'
+      - '.github/scripts/opentofu-repository-operations.cjs'
       - '.github/workflows/opentofu-plan.yml'
       - '.github/workflows/org-terraform-apply.yml'
       - '.github/workflows/dotgithub-terraform-apply.yml'
@@ -25,7 +28,29 @@ concurrency:
   queue: max
 
 jobs:
+  targets:
+    if: github.repository == 'aletheia-works/.github'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      modules: ${{ steps.modules.outputs.modules }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Select trusted Plan targets
+        id: modules
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const { activeModules } = require('./.github/scripts/opentofu-repository-operations.cjs');
+            core.setOutput('modules', JSON.stringify(['github-org', 'dotgithub', ...activeModules()]));
+
   plan:
+    needs: targets
     if: github.repository == 'aletheia-works/.github'
     name: Plan (${{ matrix.module }})
     runs-on: ubuntu-latest
@@ -38,7 +63,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        module: [github-org, dotgithub]
+        module: ${{ fromJSON(needs.targets.outputs.modules) }}
     steps:
       - name: Checkout trusted base
         id: trusted
@@ -160,6 +185,18 @@ jobs:
           permission-issues: read
           permission-contents: read
 
+      - name: Mint migrated repository Plan token
+        if: steps.owner.outputs.allowed == 'true' && matrix.module != 'github-org' && matrix.module != 'dotgithub'
+        id: repository_app
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          CLIENT_ID: ${{ vars.BOT_CLIENT_ID }}
+          MODULE: ${{ matrix.module }}
+        with:
+          script: |
+            require('./trusted/.github/scripts/opentofu-repository-operations.cjs').sourceRun(process.env.MODULE);
+            await require('./trusted/.github/scripts/opentofu-oidc-variables.cjs').mintRepositoryProviderToken({core, env: process.env, fetch, repository: process.env.MODULE, access: 'read'});
+
       - name: Plan authorized configuration
         if: steps.owner.outputs.allowed == 'true'
         id: compute
@@ -168,7 +205,7 @@ jobs:
           PLAN_OPERATION: plan-${{ matrix.module }}
           MODULE_DIR: ${{ steps.state.outputs.directory }}
           STATE_FILE: ${{ runner.temp }}/opentofu-state-plan/terraform.tfstate
-          GH_TOKEN: ${{ steps.org_app.outputs.token || steps.dotgithub_app.outputs.token }}
+          GH_TOKEN: ${{ steps.org_app.outputs.token || steps.dotgithub_app.outputs.token || steps.repository_app.outputs.token }}
           TF_STATE_PASSPHRASE: ${{ secrets.TF_STATE_PASSPHRASE }}
         run: bash ../trusted/.github/scripts/opentofu-oidc-live-plan.sh
 
@@ -202,6 +239,15 @@ jobs:
         with:
           script: |
             await require('./trusted/.github/scripts/opentofu-oidc-plan.cjs').publish({ github, context, core, env: process.env });
+
+      - name: Revoke repository Plan token
+        if: always() && steps.repository_app.outputs.token != ''
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          PROVIDER_TOKEN: ${{ steps.repository_app.outputs.token }}
+        with:
+          script: |
+            await require('./trusted/.github/scripts/opentofu-oidc-variables.cjs').revokeVariablesToken({core, token: process.env.PROVIDER_TOKEN, fetch});
 
       - name: Revoke Variables read-only token
         if: always() && steps.variables.outputs.token != ''
