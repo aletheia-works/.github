@@ -103,3 +103,24 @@ test('read-only verify cannot enter the writer group or execute import publicati
   assert.match(wf.slice(recheck, publish), /\.owner\(/);
   assert.match(wf, /access: process\.env\.ACCESS/);
 });
+
+test('GHQR proof uses a fresh trusted manual dispatch and a read-only App token only', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const workflow = fs.readFileSync(path.join(__dirname, '../.github/workflows/opentofu-seed.yml'), 'utf8').replace(/\r\n/g, '\n');
+  const weekly = fs.readFileSync(path.join(__dirname, '../.github/workflows/ghqr-weekly.yml'), 'utf8');
+  const probe = workflow.split('\n  ghqr-probe:\n')[1];
+  assert.ok(probe);
+  for (const guard of ["github.repository == 'aletheia-works/.github'", "github.ref == 'refs/heads/main'", "github.event_name == 'workflow_dispatch'", 'github.run_attempt == 1', "inputs.operation == 'ghqr-probe'", "inputs.module == 'github-org'", "inputs.import_address == ''", "inputs.import_id == ''", "inputs.expected_recovery_source == ''", "inputs.expected_source_run == ''", "inputs.expected_state_sha256 == ''"]) {
+    assert.ok(probe.includes(guard), guard);
+  }
+  assert.match(probe, /permissions:\n      contents: read\n      id-token: write/);
+  assert.doesNotMatch(probe, /permission-[\w-]+: write|TF_TOKEN_GITHUB|TF_STATE_PASSPHRASE|LATEST_APPLY_RUN_ID|private-key:/);
+  assert.match(probe, /GITHUB_TOKEN: \$\{\{ steps\.scan_token\.outputs\.token \}\}/);
+  assert.match(probe, /test -n "\$GITHUB_TOKEN"/);
+  assert.match(probe, /name: ghqr-oidc-probe-report/);
+  const digest = weekly.match(/sha256='([a-f0-9]{64})'/)[1];
+  const version = weekly.match(/version='([^']+)'/)[1];
+  assert.ok(probe.includes(`sha256='${digest}'`));
+  assert.ok(probe.includes(`version='${version}'`));
+});
