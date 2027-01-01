@@ -465,6 +465,16 @@ test('backup OIDC authentication binds each trusted main caller to its own state
     }
     await assert.rejects(() => check({}, { ...trusted, eventName: 'workflow_run' }), /Unexpected OIDC backup event/);
   }
+  for (const module of ['paludarium', 'formicarium', 'vivarium', 'coi-serviceworker']) {
+    const env = { GITHUB_WORKFLOW_REF: 'aletheia-works/.github/.github/workflows/opentofu-seed.yml@refs/heads/main',
+      MODULE_DIR: 'infra/repositories/' + module, STATE_ARTIFACT_NAME: 'terraform-state-' + module,
+      STATE_RUN_ID_VARIABLE: 'LATEST_APPLY_RUN_ID_' + module.toUpperCase().replaceAll('-', '_') };
+    const context = { ...trusted, payload: { inputs: { operation: 'backup-central', module } } };
+    await step({}, context, {}, { env });
+    await assert.rejects(() => step({}, context, {}, { env: { ...env, STATE_ARTIFACT_NAME: 'terraform-state' } }), /Unexpected OIDC state target/);
+    await assert.rejects(() => step({}, { ...context, payload: { inputs: { operation: 'apply-central', module } } }, {}, { env }), /trusted main-only/);
+    await assert.rejects(() => step({}, { ...context, eventName: 'pull_request_target' }, {}, { env }), /trusted main-only/);
+  }
 });
 
 test('both existing local callers own all backup events without PAT fallback; the legacy cap stays intact', () => {
@@ -734,6 +744,10 @@ test('OIDC Apply keeps the state writer contract and separate scoped tokens', ()
     assert.match(stepBlock(oidcApply, step), /GH_TOKEN: \$\{\{ steps\.app\.outputs\.token \|\| steps\.org_app\.outputs\.token \|\| steps\.central_app\.outputs\.token \}\}/);
     assert.match(stepBlock(oidcApply, step), /TF_STATE_PASSPHRASE: \$\{\{ secrets\.TF_STATE_PASSPHRASE \}\}/);
   }
+  assert.match(stepBlock(oidcApply, 'Mint central repository provider token'), /mintRepositoryProviderToken\(.*access: 'write'/);
+  const revokeProvider = stepBlock(oidcApply, 'Revoke central repository provider token');
+  assert.match(revokeProvider, /if: always\(\) && steps\.central_app\.outputs\.token != ''/);
+  assert.match(revokeProvider, /revokeVariablesToken\(.*process\.env\.PROVIDER_TOKEN/);
   assert.equal((oidcApply.match(/secrets\.TF_STATE_PASSPHRASE/g) || []).length, 2);
   assert.match(stepBlock(oidcApply, 'Upload state artifact'), /name: \$\{\{ steps\.auth_guard\.outputs\.artifact \}\}\n          path: \$\{\{ steps\.auth_guard\.outputs\.module_dir \}\}\/terraform\.tfstate/);
   assert.match(stepBlock(oidcApply, 'Upload state artifact'), /overwrite: false/);
