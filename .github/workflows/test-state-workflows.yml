@@ -4,6 +4,11 @@ on:
   pull_request:
     paths:
       - ".github/workflows/seed-state.yml"
+      - ".github/workflows/opentofu-seed.yml"
+      - ".github/scripts/opentofu-oidc-seed.cjs"
+      - ".github/scripts/opentofu-oidc-seed.sh"
+      - "tests/opentofu-oidc-seed.test.cjs"
+      - "tests/opentofu-oidc-seed.test.sh"
       - ".github/workflows/terraform-apply.yml"
       - ".github/workflows/terraform-apply-oidc.yml"
       - ".github/scripts/opentofu-oidc-apply.sh"
@@ -29,6 +34,11 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/seed-state.yml"
+      - ".github/workflows/opentofu-seed.yml"
+      - ".github/scripts/opentofu-oidc-seed.cjs"
+      - ".github/scripts/opentofu-oidc-seed.sh"
+      - "tests/opentofu-oidc-seed.test.cjs"
+      - "tests/opentofu-oidc-seed.test.sh"
       - ".github/workflows/terraform-apply.yml"
       - ".github/workflows/terraform-apply-oidc.yml"
       - ".github/scripts/opentofu-oidc-apply.sh"
@@ -67,9 +77,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: node --test tests/state-workflows.test.cjs tests/opentofu-oidc-plan.test.cjs tests/opentofu-oidc-variables.test.cjs
+      - run: node --test tests/state-workflows.test.cjs tests/opentofu-oidc-plan.test.cjs tests/opentofu-oidc-variables.test.cjs tests/opentofu-oidc-seed.test.cjs
       - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
         with:
           tofu_version: latest
           tofu_wrapper: false
       - run: bash tests/opentofu-oidc-apply.test.sh
+      - run: bash tests/opentofu-oidc-seed.test.sh

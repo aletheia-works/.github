@@ -92,6 +92,15 @@ Pin to a SHA in production-critical repos if that's undesirable.
 
 ## How to run
 
+The new `opentofu-seed.yml` workflow is an OIDC migration candidate for
+local recovery. Its default `verify` operation reads the recorded encrypted
+state and runs a live Plan without importing, uploading state, or changing
+the pointer. Keep using the existing `seed-state.yml` recovery route until
+OIDC verification passes and the new recovery route is explicitly adopted.
+If a Seed run fails after publishing its artifact, inspect the current state
+pointer and artifact before retrying; a failed cleanup or readback does not
+necessarily mean the import was not recorded.
+
 This module is operated **exclusively from GitHub Actions** — there is
 no local `tofu` workflow. Plan/apply runs are triggered by pushes and
 PRs through `opentofu-plan.yml` / `org-terraform-apply.yml`, and

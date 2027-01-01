@@ -127,6 +127,10 @@ test('local OIDC Plan uses only the state passphrase', () => {
   assert.deepEqual(usedSecrets(workflow('opentofu-plan')), [passphrase]);
 });
 
+test('local OIDC Seed uses only the state passphrase', () => {
+  assert.deepEqual(usedSecrets(workflow('opentofu-seed')), [passphrase]);
+});
+
 for (const module of ['dotgithub', 'org']) {
   test(module + ' OIDC Apply declares, uses and maps only the state passphrase', () => {
     const reusable = workflow('terraform-apply-oidc');
