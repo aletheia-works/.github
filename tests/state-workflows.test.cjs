@@ -652,6 +652,15 @@ test('OIDC Apply authenticates only from its exact trusted main caller', async (
   assert.equal(outputs.artifact, 'terraform-state');
   assert.equal(outputs.module_dir, 'infra/github-org');
   await assert.rejects(() => check(trusted, { ...orgEnv, GITHUB_WORKFLOW_REF: env.GITHUB_WORKFLOW_REF }), /trusted main entrypoint/);
+  const central = { ...env, APPLY_MODULE: 'vivarium', REQUIRE_NO_CHANGES: 'true', GITHUB_WORKFLOW_REF: 'aletheia-works/.github/.github/workflows/opentofu-seed.yml@refs/heads/main' };
+  const dispatch = { ...trusted, eventName: 'workflow_dispatch', payload: { inputs: { operation: 'apply-central', module: 'vivarium' } } };
+  await check(dispatch, central);
+  assert.equal(outputs.pointer, 'LATEST_APPLY_RUN_ID_VIVARIUM');
+  assert.equal(outputs.artifact, 'terraform-state-vivarium');
+  assert.equal(outputs.module_dir, 'infra/repositories/vivarium');
+  await assert.rejects(() => check(dispatch, { ...central, REQUIRE_NO_CHANGES: 'false' }), /exact manual no-change/);
+  await assert.rejects(() => check({ ...dispatch, payload: { inputs: { operation: 'backup-central', module: 'vivarium' } } }, central), /exact manual no-change/);
+  await assert.rejects(() => check(trusted, central), /exact manual no-change/);
   for (const module of ['unknown', '__proto__', 'constructor', '../dotgithub']) await assert.rejects(() => check(trusted, { ...env, APPLY_MODULE: module }), /Unknown Apply module/);
   assert.ok(oidcApply.indexOf('      - name: ' + step) < oidcApply.indexOf('      - name: Mint scoped Variables token'));
 });
@@ -705,7 +714,7 @@ test('OIDC reruns read the pending marker but cannot mint provider credentials o
 });
 
 test('OIDC Apply keeps the state writer contract and separate scoped tokens', () => {
-  assert.match(oidcApply, /group: \$\{\{ inputs\.module == 'github-org' && 'terraform-state' \|\| 'terraform-state-dotgithub' \}\}\n  cancel-in-progress: false/);
+  assert.match(oidcApply, /group: \$\{\{ inputs\.module == 'github-org' && 'terraform-state' \|\| format\('terraform-state-\{0\}', inputs\.module\) \}\}\n  cancel-in-progress: false/);
   assert.match(oidcApply, /environment: production/);
   assert.match(oidcApply, /permissions:\n      contents: read\n      actions: write\n      issues: write\n      id-token: write/);
   assert.match(oidcApply, /workflow_call:/);
@@ -722,7 +731,7 @@ test('OIDC Apply keeps the state writer contract and separate scoped tokens', ()
     assert.match(stepBlock(oidcApply, step), /github-token: \$\{\{ steps\.oidc\.outputs\.token \}\}/);
   }
   for (const step of ['Prepare saved Plan', 'Tofu Apply']) {
-    assert.match(stepBlock(oidcApply, step), /GH_TOKEN: \$\{\{ steps\.app\.outputs\.token \|\| steps\.org_app\.outputs\.token \}\}/);
+    assert.match(stepBlock(oidcApply, step), /GH_TOKEN: \$\{\{ steps\.app\.outputs\.token \|\| steps\.org_app\.outputs\.token \|\| steps\.central_app\.outputs\.token \}\}/);
     assert.match(stepBlock(oidcApply, step), /TF_STATE_PASSPHRASE: \$\{\{ secrets\.TF_STATE_PASSPHRASE \}\}/);
   }
   assert.equal((oidcApply.match(/secrets\.TF_STATE_PASSPHRASE/g) || []).length, 2);

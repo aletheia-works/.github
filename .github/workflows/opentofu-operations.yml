@@ -1,0 +1,75 @@
+name: OpenTofu Operations
+
+# During the state cutover, invoke only through the existing main-only Seed
+# policy. Add the normal top-level triggers after independent first proof.
+
+on:
+  workflow_call:
+    inputs:
+      module:
+        required: true
+        type: string
+      operation:
+        required: true
+        type: string
+    secrets:
+      TF_STATE_PASSPHRASE:
+        required: true
+
+permissions: {}
+
+jobs:
+  apply:
+    if: inputs.operation == 'apply-central'
+    permissions:
+      contents: read
+      actions: write
+      issues: write
+      id-token: write
+    uses: ./.github/workflows/terraform-apply-oidc.yml
+    with:
+      module: ${{ inputs.module }}
+      require_no_changes: true
+    secrets:
+      TF_STATE_PASSPHRASE: ${{ secrets.TF_STATE_PASSPHRASE }}
+
+  # Backup is a fresh workflow run, never a second attempt to publish
+  # the same artifact from the Apply run.
+  request-backup:
+    if: needs.apply.result == 'success' && inputs.operation == 'apply-central'
+    needs: apply
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch fresh backup
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          MODULE: ${{ inputs.module }}
+        with:
+          script: |
+            if (!['paludarium', 'formicarium', 'vivarium', 'coi-serviceworker'].includes(process.env.MODULE) ||
+                context.repo.owner !== 'aletheia-works' || context.repo.repo !== '.github' ||
+                context.ref !== 'refs/heads/main' || context.eventName !== 'workflow_dispatch' ||
+                process.env.GITHUB_WORKFLOW_REF !== 'aletheia-works/.github/.github/workflows/opentofu-seed.yml@refs/heads/main' ||
+                context.payload.inputs?.operation !== 'apply-central' || context.payload.inputs?.module !== process.env.MODULE) {
+              throw new Error('Unexpected central backup dispatch');
+            }
+            await github.rest.actions.createWorkflowDispatch({
+              ...context.repo, workflow_id: 'opentofu-seed.yml', ref: 'main',
+              inputs: { module: process.env.MODULE, operation: 'backup-central' },
+            });
+
+  backup:
+    if: inputs.operation == 'backup-central'
+    permissions:
+      contents: read
+      actions: write
+      id-token: write
+    uses: ./.github/workflows/terraform-state-backup-oidc.yml
+    with:
+      state_artifact_name: ${{ format('terraform-state-{0}', inputs.module) }}
+      state_run_id_variable: ${{ inputs.module == 'paludarium' && 'LATEST_APPLY_RUN_ID_PALUDARIUM' || inputs.module == 'formicarium' && 'LATEST_APPLY_RUN_ID_FORMICARIUM' || inputs.module == 'vivarium' && 'LATEST_APPLY_RUN_ID_VIVARIUM' || inputs.module == 'coi-serviceworker' && 'LATEST_APPLY_RUN_ID_COI_SERVICEWORKER' || '' }}
+      module_label: ${{ inputs.module }}
+      working_directory: ${{ format('infra/repositories/{0}', inputs.module) }}

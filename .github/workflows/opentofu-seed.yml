@@ -11,7 +11,7 @@ on:
       operation:
         description: Verify access without changing state, or import an existing resource
         type: choice
-        options: [verify, import, verify-source, adopt-source]
+        options: [verify, import, verify-source, adopt-source, apply-central, backup-central]
         default: verify
       import_address:
         description: Resource address (import only)
@@ -269,5 +269,25 @@ jobs:
       expected_recovery_source: ${{ inputs.expected_recovery_source }}
       expected_source_run: ${{ inputs.expected_source_run }}
       expected_state_sha256: ${{ inputs.expected_state_sha256 }}
+    secrets:
+      TF_STATE_PASSPHRASE: ${{ secrets.TF_STATE_PASSPHRASE }}
+
+  central-operations:
+    if: >-
+      github.repository == 'aletheia-works/.github' &&
+      github.ref == 'refs/heads/main' &&
+      contains(fromJSON('["paludarium", "formicarium", "vivarium", "coi-serviceworker"]'), inputs.module) &&
+      contains(fromJSON('["apply-central", "backup-central"]'), inputs.operation) &&
+      inputs.import_address == '' && inputs.import_id == '' && inputs.expected_recovery_source == '' &&
+      inputs.expected_source_run == '' && inputs.expected_state_sha256 == ''
+    permissions:
+      contents: read
+      actions: write
+      issues: write
+      id-token: write
+    uses: ./.github/workflows/opentofu-operations.yml
+    with:
+      module: ${{ inputs.module }}
+      operation: ${{ inputs.operation }}
     secrets:
       TF_STATE_PASSPHRASE: ${{ secrets.TF_STATE_PASSPHRASE }}

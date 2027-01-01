@@ -3,12 +3,14 @@ set -euo pipefail
 if [[ $# == 0 ]]; then
   bash "$0" dotgithub
   bash "$0" github-org
+  bash "$0" paludarium
   exit 0
 fi
 module="$1"
 case "$module" in
-  dotgithub) caller=dotgithub ;;
-  github-org) caller=org ;;
+  dotgithub) caller=dotgithub-terraform-apply ;;
+  github-org) caller=org-terraform-apply ;;
+  paludarium) caller=opentofu-seed ;;
   *) exit 1 ;;
 esac
 export TEST_MODULE="$module"
@@ -20,7 +22,8 @@ trap 'rm -rf -- "$tmp"' EXIT
 mkdir -p "$tmp/bin" "$tmp/$module" "$tmp/runner"
 export PATH="$tmp/bin:$PATH"
 export GITHUB_REPOSITORY=aletheia-works/.github GITHUB_REF=refs/heads/main
-export GITHUB_WORKFLOW_REF="aletheia-works/.github/.github/workflows/$caller-terraform-apply.yml@refs/heads/main"
+export GITHUB_WORKFLOW_REF="aletheia-works/.github/.github/workflows/$caller.yml@refs/heads/main"
+export APPLY_MODULE="$module"
 export GITHUB_EVENT_NAME=workflow_dispatch GH_TOKEN=synthetic-provider-token
 export RUNNER_TEMP="$tmp/runner" REQUIRE_NO_CHANGES=true CHECKPOINT_DISABLE=1 TF_IN_AUTOMATION=true
 TF_STATE_PASSPHRASE="$(printf 'a%.0s' {1..64})"
@@ -32,6 +35,8 @@ set -euo pipefail
 if [[ "${SCOPE_API_FAIL:-false}" == true ]]; then exit 1; fi
 if [[ "$TEST_MODULE" == github-org ]]; then
   printf '%s\n' aletheia-works/{vivarium,paludarium,formicarium,coi-serviceworker,.github}
+elif [[ "$TEST_MODULE" == paludarium ]]; then
+  echo aletheia-works/paludarium
 else
   echo aletheia-works/.github
 fi
@@ -120,6 +125,14 @@ grep -Fq 'Initial OIDC Apply requires a no-change Plan' "$tmp/rejected.log"
 cmp terraform.tfstate "$tmp/before-drift"
 rm -rf -- "$RUNNER_TEMP/${module}-oidc-apply"
 echo 'PASS: changed Plan rejected without mutating synthetic state'
+
+if [[ "$module" == paludarium ]]; then
+  expect_fail env REQUIRE_NO_CHANGES=false bash "$script" prepare
+  grep -Fq 'Central initial Apply requires no-change mode' "$tmp/rejected.log"
+  cmp terraform.tfstate "$tmp/before-drift"
+  echo 'PASS: central first Apply cannot enable normal mode'
+  exit 0
+fi
 
 # Normal mode can apply the exact saved Plan once explicitly enabled.
 REQUIRE_NO_CHANGES=false bash "$script" prepare
