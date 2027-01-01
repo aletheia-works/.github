@@ -71,13 +71,13 @@ required installation permissions are accepted.
 The reviewed registry in .github/scripts/opentofu-repository-operations.cjs
 lists only repositories with a verified initial Apply and backup, and
 records each frozen source pointer. Add a repository to it only after
-that proof. The main-only OpenTofu Repositories (OIDC) workflow handles
+that proof. The main-only OpenTofu Seed and Repositories (OIDC) entrypoint handles
 changes to active roots, manual operations and weekly backup renewal.
 The signed-owner Plan workflow uses the trusted base registry, with
 separate scoped tokens and encrypted state for each root.
 
-Register the OIDC policy for the new workflow on main with push,
-schedule and workflow_dispatch only, and verify a fresh manual normal
+Extend the existing Seed OIDC policy on main to push, schedule and
+workflow_dispatch only, and verify a fresh manual normal
 Apply and backup before releasing the configuration freeze. Old source
 writers remain disabled and their state pointers are retained until the
 later retirement procedure is reviewed.

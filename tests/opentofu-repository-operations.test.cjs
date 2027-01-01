@@ -26,6 +26,12 @@ test('routine workflows queue fresh operations rather than cancel pending applie
   const { readFileSync } = require('node:fs');
   const { join } = require('node:path');
   const workflow = readFileSync(join(__dirname, '../.github/workflows/opentofu-repositories.yml'), 'utf8').replace(/\r\n/g, '\n');
+  const seed = readFileSync(join(__dirname, '../.github/workflows/opentofu-seed.yml'), 'utf8').replace(/\r\n/g, '\n');
+  assert.match(workflow, /on:\n  workflow_call:/);
+  assert.doesNotMatch(workflow, /^  (push|schedule|workflow_dispatch):/m);
+  assert.match(seed, /on:\n  push:[\s\S]*?schedule:[\s\S]*?workflow_dispatch:/);
+  assert.match(seed, /routine:[\s\S]*?uses: \.\/\.github\/workflows\/opentofu-repositories.yml/);
+  assert.match(seed, /seed:\n    if:.*github.event_name == 'workflow_dispatch'/);
   assert.ok(workflow.includes("github.run_attempt == 1 && 'opentofu-repositories-caller' || format('opentofu-repositories-rerun-{0}', github.run_id)"));
   assert.match(workflow, /queue: max/);
   assert.match(workflow, /github.run_attempt == 1/);

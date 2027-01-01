@@ -42,7 +42,7 @@ permissions: {}
 # Same key the apply and seed workflows use, so a backup never runs while
 # this module's state is being written.
 concurrency:
-  group: ${{ github.run_attempt != 1 && (github.event.inputs.operation == 'backup-central' || startsWith(github.workflow_ref, 'aletheia-works/.github/.github/workflows/opentofu-repositories.yml@')) && format('central-backup-rerun-{0}', github.run_id) || inputs.state_artifact_name }}
+  group: ${{ github.run_attempt != 1 && startsWith(github.workflow_ref, 'aletheia-works/.github/.github/workflows/opentofu-seed.yml@') && format('central-backup-rerun-{0}', github.run_id) || inputs.state_artifact_name }}
   cancel-in-progress: false
 
 jobs:
@@ -75,10 +75,10 @@ jobs:
               },
             };
             const ref = process.env.GITHUB_WORKFLOW_REF;
-            const routineRef = 'aletheia-works/.github/.github/workflows/opentofu-repositories.yml@refs/heads/main';
+            const routineRef = 'aletheia-works/.github/.github/workflows/opentofu-seed.yml@refs/heads/main';
             const module = process.env.MODULE_DIR?.split('/').at(-1);
             const external = context.payload.inputs?.module;
-            if (ref === routineRef) {
+            if (ref === routineRef && (context.eventName === 'schedule' || context.payload.inputs?.operation === 'backup')) {
               if (process.env.GITHUB_RUN_ATTEMPT !== '1' ||
                   !['paludarium', 'formicarium', 'vivarium', 'coi-serviceworker'].includes(module) ||
                   !(context.eventName === 'schedule' || (context.eventName === 'workflow_dispatch' &&
@@ -130,7 +130,7 @@ jobs:
           persist-credentials: false
 
       - name: Require completed repository cutover for backup
-        if: startsWith(github.workflow_ref, 'aletheia-works/.github/.github/workflows/opentofu-repositories.yml@')
+        if: startsWith(github.workflow_ref, 'aletheia-works/.github/.github/workflows/opentofu-seed.yml@') && (github.event_name == 'schedule' || github.event.inputs.operation == 'backup')
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           MODULE_DIR: ${{ inputs.working_directory }}

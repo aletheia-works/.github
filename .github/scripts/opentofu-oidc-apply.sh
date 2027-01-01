@@ -19,15 +19,11 @@ case "${GITHUB_WORKFLOW_REF:-}" in
     expected_scope="$(printf '%s\n' aletheia-works/{.github,coi-serviceworker,formicarium,paludarium,vivarium})"
     ;;
   aletheia-works/.github/.github/workflows/opentofu-seed.yml@refs/heads/main)
-    central_seed=true
-    case "${APPLY_MODULE:-}" in
-      paludarium|formicarium|vivarium|coi-serviceworker) module="$APPLY_MODULE"; expected_scope="aletheia-works/$module" ;;
-      *) fail 'Unexpected central Apply target' ;;
+    case "${CENTRAL_INITIAL:-}" in
+      true) central_seed=true; [[ "${GITHUB_EVENT_NAME:-}" == workflow_dispatch ]] || fail 'Central initial Apply requires manual dispatch' ;;
+      false) central_routine=true ;;
+      *) fail 'Missing validated central Apply mode' ;;
     esac
-    [[ "${GITHUB_EVENT_NAME:-}" == workflow_dispatch ]] || fail 'Central Apply requires manual dispatch'
-    ;;
-  aletheia-works/.github/.github/workflows/opentofu-repositories.yml@refs/heads/main)
-    central_routine=true
     case "${APPLY_MODULE:-}" in
       paludarium|formicarium|vivarium|coi-serviceworker) module="$APPLY_MODULE"; expected_scope="aletheia-works/$module" ;;
       *) fail 'Unexpected central Apply target' ;;

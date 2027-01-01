@@ -1,24 +1,10 @@
 name: OpenTofu Repositories (OIDC)
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'infra/repositories/**'
-  schedule:
-    - cron: '15 3 * * 1'
-  workflow_dispatch:
-    inputs:
-      module:
-        description: Migrated repository
-        type: choice
-        options: [coi-serviceworker, paludarium, formicarium, vivarium]
-        default: coi-serviceworker
-      operation:
-        description: Apply reviewed configuration or renew state
-        type: choice
-        options: [apply, backup]
-        default: backup
+  workflow_call:
+    secrets:
+      TF_STATE_PASSPHRASE:
+        required: true
 
 permissions: {}
 
@@ -26,12 +12,12 @@ permissions: {}
 # Apply. The reusable jobs retain their per-root state-writer lock.
 # Invalid reruns do not join the legitimate routine queue.
 concurrency:
-  group: ${{ github.repository == 'aletheia-works/.github' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && 'opentofu-repositories-caller' || format('opentofu-repositories-rerun-{0}', github.run_id) }}
+  group: ${{ github.repository == 'aletheia-works/.github' && github.ref == 'refs/heads/main' && github.workflow_ref == 'aletheia-works/.github/.github/workflows/opentofu-seed.yml@refs/heads/main' && github.run_attempt == 1 && 'opentofu-repositories-caller' || format('opentofu-repositories-rerun-{0}', github.run_id) }}
   queue: max
 
 jobs:
   select:
-    if: github.repository == 'aletheia-works/.github' && github.ref == 'refs/heads/main'
+    if: github.repository == 'aletheia-works/.github' && github.ref == 'refs/heads/main' && github.workflow_ref == 'aletheia-works/.github/.github/workflows/opentofu-seed.yml@refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -86,7 +72,7 @@ jobs:
       TF_STATE_PASSPHRASE: ${{ secrets.TF_STATE_PASSPHRASE }}
 
   reject-rerun:
-    if: github.repository == 'aletheia-works/.github' && github.ref == 'refs/heads/main' && github.run_attempt != 1
+    if: github.repository == 'aletheia-works/.github' && github.ref == 'refs/heads/main' && github.workflow_ref == 'aletheia-works/.github/.github/workflows/opentofu-seed.yml@refs/heads/main' && github.run_attempt != 1
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions: {}

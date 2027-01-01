@@ -60,10 +60,10 @@ jobs:
             };
             const external = ['paludarium', 'formicarium', 'vivarium', 'coi-serviceworker'].includes(module);
             if (!Object.hasOwn(targets, module) && !external) throw new Error('Unknown Apply module');
-            const initial = external && process.env.GITHUB_WORKFLOW_REF === 'aletheia-works/.github/.github/workflows/opentofu-seed.yml@refs/heads/main';
+            const initial = external && context.payload?.inputs?.operation === 'apply-central';
             const target = external ? {
               directory: 'infra/repositories/' + module,
-              caller: initial ? '.github/workflows/opentofu-seed.yml' : '.github/workflows/opentofu-repositories.yml',
+              caller: '.github/workflows/opentofu-seed.yml',
               pointer: 'LATEST_APPLY_RUN_ID_' + module.toUpperCase().replaceAll('-', '_'),
               artifact: 'terraform-state-' + module,
             } : targets[module];
@@ -118,9 +118,9 @@ jobs:
               '.github/scripts/opentofu-oidc-apply.sh',
               '.github/scripts/opentofu-oidc-variables.cjs',
             ];
-            if (['.github/workflows/opentofu-seed.yml', '.github/workflows/opentofu-repositories.yml'].includes(process.env.CALLER_PATH)) {
+            if (process.env.CALLER_PATH === '.github/workflows/opentofu-seed.yml') {
               inputs.push('.github/workflows/opentofu-operations.yml', '.github/scripts/opentofu-state-migration.cjs', '.github/scripts/opentofu-oidc-seed.cjs');
-              if (process.env.CALLER_PATH === '.github/workflows/opentofu-repositories.yml') inputs.push('.github/scripts/opentofu-repository-operations.cjs');
+              inputs.push('.github/workflows/opentofu-repositories.yml', '.github/scripts/opentofu-repository-operations.cjs');
             }
             const fingerprint = async sha => {
               const { data: commit } = await github.rest.git.getCommit({ ...context.repo, commit_sha: sha });
@@ -397,6 +397,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token || steps.org_app.outputs.token || steps.central_app.outputs.token }}
           APPLY_MODULE: ${{ inputs.module }}
+          CENTRAL_INITIAL: ${{ steps.auth_guard.outputs.initial }}
           TF_STATE_PASSPHRASE: ${{ secrets.TF_STATE_PASSPHRASE }}
           REQUIRE_NO_CHANGES: ${{ inputs.require_no_changes }}
         run: bash "$GITHUB_WORKSPACE/.github/scripts/opentofu-oidc-apply.sh" prepare
@@ -422,9 +423,9 @@ jobs:
               '.github/scripts/opentofu-oidc-apply.sh',
               '.github/scripts/opentofu-oidc-variables.cjs',
             ];
-            if (['.github/workflows/opentofu-seed.yml', '.github/workflows/opentofu-repositories.yml'].includes(process.env.CALLER_PATH)) {
+            if (process.env.CALLER_PATH === '.github/workflows/opentofu-seed.yml') {
               inputs.push('.github/workflows/opentofu-operations.yml', '.github/scripts/opentofu-state-migration.cjs', '.github/scripts/opentofu-oidc-seed.cjs');
-              if (process.env.CALLER_PATH === '.github/workflows/opentofu-repositories.yml') inputs.push('.github/scripts/opentofu-repository-operations.cjs');
+              inputs.push('.github/workflows/opentofu-repositories.yml', '.github/scripts/opentofu-repository-operations.cjs');
             }
             const fingerprint = async sha => {
               const { data: commit } = await github.rest.git.getCommit({ ...context.repo, commit_sha: sha });
@@ -493,6 +494,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token || steps.org_app.outputs.token || steps.central_app.outputs.token }}
           APPLY_MODULE: ${{ inputs.module }}
+          CENTRAL_INITIAL: ${{ steps.auth_guard.outputs.initial }}
           TF_STATE_PASSPHRASE: ${{ secrets.TF_STATE_PASSPHRASE }}
         run: bash "$GITHUB_WORKSPACE/.github/scripts/opentofu-oidc-apply.sh" apply
 
