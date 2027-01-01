@@ -33,8 +33,8 @@ needing the tofu apply pipeline.
 ## CI workflows
 
 This module is operated **exclusively from GitHub Actions** — there is
-no local plan or apply workflow. Plan / apply / autofix all go through thin
-callers of the reusable workflows in `.github/workflows/`.
+no local plan or apply workflow. Local Plan uses `opentofu-plan.yml`;
+Apply and Autofix use thin callers of the reusable workflows.
 
 Live Plan is automatic only for the current PR head signed by its active
 organization Owner author, from that Owner's fork or this repository.
@@ -43,7 +43,7 @@ All relevant PRs receive credential-free formatting and validation.
 | File | Purpose |
 |---|---|
 | `.github/workflows/opentofu-validate.yml` | Credential-free formatting and validation for both local modules |
-| `.github/workflows/dotgithub-terraform-plan.yml` | Thin caller — `tofu plan` + PR comment for changes under `infra/dotgithub/` |
+| `.github/workflows/opentofu-plan.yml` | Local OIDC Plan + sanitized PR comments for both modules |
 | `.github/workflows/dotgithub-terraform-apply.yml` | Thin caller — `tofu apply` on push to `main` |
 | `.github/workflows/dotgithub-terraform-autofix.yml` | Thin caller — `tofu fmt -recursive` and pushes fixes back to the PR branch, for a PR from this repo or by someone with write access to it |
 | `.github/workflows/dotgithub-terraform-state-backup.yml` | Thin caller — weekly and post-apply renewal of this module's recorded encrypted state artifact |
@@ -51,8 +51,8 @@ All relevant PRs receive credential-free formatting and validation.
 
 State is shipped as the `terraform-state-dotgithub` artifact and the
 latest run id is tracked in the `LATEST_APPLY_RUN_ID_DOTGITHUB` repo
-variable. The reusable plan/apply/autofix logic itself lives in
-`terraform-plan.yml` / `terraform-apply-oidc.yml` / `terraform-autofix.yml`
+variable. Local Plan and reusable Apply/autofix logic live in
+`opentofu-plan.yml` / `terraform-apply-oidc.yml` / `terraform-autofix.yml`
 — see [`infra/github-org/README.md`](../github-org/README.md#why-reusable-workflows-and-does-opentofu-care)
 for the isolation rationale.
 
@@ -63,12 +63,15 @@ for the isolation rationale.
 Edit the `.tf` files on a branch and open a PR. Credential-free validation
 runs on relevant PRs, while live Plan and its PR comment require the
 active organization Owner who opened the PR to sign its current head.
-Local Plan runs for each module and PR are queued without cancelling one
-another. Rerun the latest Plan for the current head after an overlapping
-Apply or other change. An older run cannot overwrite a newer published
-result; a publication rejected for that reason points to the latest run.
-Always confirm that the Plan job completed and its comment matches the
-current head. Treat cancelled or unpublished results as unverified.
+Local Plans use the `opentofu-local-plan-<PR number>` queue. Each module
+reads its own live state pointer, checks for pending Apply, and verifies
+the pointer again before publishing. The comment reports sanitized action
+counts and changed static resource declarations (without instance keys),
+the exact head, state run and producing run attempt. No raw Plan or state
+is published. An older run cannot overwrite a newer OIDC result.
+Verify that the latest module Plan job succeeded and the comment matches
+its head, run and attempt. A dead, failed or cancelled job can leave an
+older comment behind; never treat that comment as current evidence.
 Merging to `main` triggers `tofu apply` automatically.
 
 Apply authenticates as the existing GitHub App through OIDC, without the
@@ -283,8 +286,11 @@ recovery import fails, stop and reconcile again before continuing.
 After recovery, the active organization Owner must open a temporary
 verification PR from current main with an Owner-signed head and a
 documentation-only change under this module's directory (leave the
-OpenTofu configuration unchanged). Review the resulting Actions
-plan for only expected remaining changes, not necessarily zero changes.
+OpenTofu configuration unchanged). Review the resulting Actions Plan's
+sanitized declaration labels and action counts for expected remaining
+changes. If the exact instances or changed attributes cannot be verified
+by private inspection of live GitHub settings, stop: arrange a separately
+reviewed confidential recovery check before re-enabling Apply.
 Record the complete planned head shown in its PR plan comment. Before
 closing the temporary PR, check that it matches the current head using
 `gh pr view <PR> --json headRefOid --jq .headRefOid`. In a git checkout
@@ -294,10 +300,10 @@ with origin pointing to this repository, run `git fetch origin main:refs/remotes
 `git merge-base origin/main FETCH_HEAD`; it must equal current
 `git rev-parse origin/main`. Stop on a mismatch or failed plan and
 repeat verification from current main after any reviewed correction.
-Do not merge this verification PR. The regular plan workflow publishes
-its output in the public PR and Actions logs; if confidential plan output
-is needed, stop and arrange a separately reviewed private recovery route
-rather than expose it. Do not run a local plan or apply. If the result is
+Do not merge this verification PR. The local OIDC Plan publishes only
+sanitized declarations and counts, never raw values or instance keys.
+If that evidence is insufficient, stop and arrange a separately reviewed
+private recovery route rather than expose confidential Plan output. Do not run a local plan or apply. If the result is
 unexpected, stale, or the plan workflow cannot start, stop and
 investigate. If the organization Actions event policy allowing
 `pull_request_target` is missing, follow the [org recovery procedure](../github-org/README.md#interrupted-apply).
@@ -335,8 +341,9 @@ investigation; never publish the raw diagnostics or retry uncertain state.
 Preserve all available artifacts; recover the passphrase or use a reviewed
 migration rather than discarding state because its key is unavailable.
 
-The plan workflow requires the `TF_TOKEN_GITHUB` secret to read repository
-variables in addition to the provider's API permissions. It does not write state.
+Local Plan uses OIDC with a scoped Variables read token and separate
+provider token plus `TF_STATE_PASSPHRASE`. It requires an existing encrypted
+state pointer (seed it first if absent) and never writes state.
 
 ## File layout
 

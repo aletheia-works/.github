@@ -23,7 +23,7 @@
 #
 # Values declared here must match the live UI state at import time;
 # otherwise the first Apply may reconcile live managed settings. The
-# `org-terraform-plan` PR comment shows drift observed at Plan time;
+# `opentofu-plan` PR comment shows drift observed at Plan time;
 # Apply computes a fresh Plan on main and may reconcile later drift.
 
 resource "github_organization_settings" "this" {
@@ -192,12 +192,11 @@ locals {
         ".github/workflows/labeler.yml",
         ".github/workflows/terraform-plan.yml",
         ".github/workflows/tofu-fmt-autofix.yml",
-        # `.github`'s own thin callers for its infra/ modules.
+        # `.github`'s own workflows for its infra/ modules.
         ".github/workflows/dotgithub-claude-review.yml",
         ".github/workflows/dotgithub-terraform-autofix.yml",
-        ".github/workflows/dotgithub-terraform-plan.yml",
         ".github/workflows/org-terraform-autofix.yml",
-        ".github/workflows/org-terraform-plan.yml",
+        ".github/workflows/opentofu-plan.yml",
       ]
     }
   }

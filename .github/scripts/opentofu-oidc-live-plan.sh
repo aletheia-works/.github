@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# Operate only on reviewed main configuration and an encrypted copy of
+# Operate only on trusted main or an authorized owner-signed configuration and an encrypted copy of
 # the recorded state. Never print raw plan/state/provider diagnostics.
 export TF_IN_AUTOMATION=true TF_LOG=OFF
 fail() { printf '::error::%s (raw response withheld).\n' "$1"; exit 1; }
@@ -73,9 +73,27 @@ fi
 if ! jq -er '
   [.resource_changes[]?.change.actions] |
   group_by(.) | map({action: (.[0] | join("+")), count: length}) |
-  if all(.[]; (.action | test("^(no-op|read|create|update|delete|create\\+delete|delete\\+create)$")) and (.count | type == "number"))
+  if all(.[]; (.action | test("^(no-op|read|create|update|delete|forget|create\\+delete|delete\\+create|create\\+forget|forget\\+create)$")) and (.count | type == "number"))
   then map("\(.action)=\(.count)") | join(", ") else error("unexpected action") end
 ' "$tmp/plan.json" > "$tmp/counts" 2>/dev/null; then
   fail 'Unexpected plan action data'
 fi
 printf 'PASS: Plan completed (exit %s); action counts: %s\n' "$code" "$(cat "$tmp/counts")"
+
+# Only static resource declaration labels and actions are public. Never
+# extract address, index, previous_address, ID, attributes or values.
+if ! jq -er '
+  [.resource_changes[]? |
+    select(.change.actions != ["no-op"] or .change.importing != null) |
+    {label: (if (.mode == "data") then "data." else "" end) + .type + "." + .name,
+     action: (if .change.importing != null then "import+" else "" end) + (.change.actions | join("+"))}] |
+  if all(.[]; (.label | test("\\A(data\\.)?[A-Za-z_][A-Za-z0-9_-]*\\.[A-Za-z_][A-Za-z0-9_-]*\\z")))
+  then group_by([.label, .action]) | map("\(.[0].label) \(.[0].action)=\(length)") | join("; ")
+  else error("unexpected declaration label") end
+' "$tmp/plan.json" > "$tmp/details" 2>/dev/null; then
+  fail 'Unexpected plan declaration data'
+fi
+# Outputs contain only validated counts, declaration labels and exit code.
+if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+  printf 'exit_code=%s\ncounts=%s\ndetails=%s\n' "$code" "$(cat "$tmp/counts")" "$(cat "$tmp/details")" >> "$GITHUB_OUTPUT"
+fi
