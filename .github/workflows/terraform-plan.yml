@@ -158,6 +158,8 @@ jobs:
       actions: read
     needs: authorize
     if: needs.authorize.outputs.allowed == 'true'
+    outputs:
+      failure_attempt: ${{ steps.publish.outputs.failure_attempt }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -371,6 +373,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Post Plan to PR
+        id: publish
         if: |
           github.event_name == 'pull_request_target' ||
           (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
@@ -414,6 +417,7 @@ jobs:
             const failureMarker = local && planStatus === 'failure'
               ? `\n<!-- tofu-plan-failure:${workingDir}:${event.head.sha}:${context.runId}:${process.env.GITHUB_RUN_ATTEMPT} -->`
               : '';
+            if (failureMarker) core.setOutput('failure_attempt', process.env.GITHUB_RUN_ATTEMPT);
 
             const body = `## 📋 OpenTofu Plan Result (\`${workingDir}\`)
 
@@ -488,6 +492,7 @@ jobs:
         env:
           WORKING_DIRECTORY: ${{ inputs.working_directory }}
           AUTHORIZED: ${{ needs.authorize.outputs.allowed }}
+          FAILURE_ATTEMPT: ${{ needs.plan.outputs.failure_attempt }}
         with:
           script: |
             const event = context.payload.pull_request;
@@ -506,10 +511,14 @@ jobs:
             const comments = await github.paginate(github.rest.issues.listComments, {
               ...context.repo, issue_number: event.number, per_page: 100,
             });
-            const failureMarker = '<!-- tofu-plan-failure:' + module + ':' + event.head.sha + ':' +
-              context.runId + ':' + process.env.GITHUB_RUN_ATTEMPT + ' -->';
+            // A reporter-only rerun retains the producing Plan job's output.
+            // A new Plan that never posted a failure has no such output.
+            const attempt = process.env.FAILURE_ATTEMPT;
+            const failureMarker = /^[1-9][0-9]*$/.test(attempt ?? '')
+              ? '<!-- tofu-plan-failure:' + module + ':' + event.head.sha + ':' + context.runId + ':' + attempt + ' -->'
+              : null;
             const previous = comments.filter(c => c.user?.login === 'github-actions[bot]' && c.body?.includes(marker) &&
-              !(process.env.AUTHORIZED === 'true' && c.body.trimEnd().endsWith(marker + '\n' + failureMarker)));
+              !(process.env.AUTHORIZED === 'true' && failureMarker && c.body.trimEnd().endsWith(marker + '\n' + failureMarker)));
             if (previous.length === 0) {
               core.notice('No prior Plan comment to invalidate.');
               return;

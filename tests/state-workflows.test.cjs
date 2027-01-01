@@ -969,6 +969,7 @@ test('owner removed between authorization and plan yields a clear failure', asyn
 function planStatusFixture() {
   const f = ownerPlanFixture();
   const updates = [];
+  const publication = {};
   const comments = [
     { id: 1, user: { login: 'github-actions[bot]' }, body: 'Ready to apply <!-- tofu-plan:infra/github-org -->' },
     { id: 2, user: { login: 'github-actions[bot]' }, body: 'Ready to apply <!-- tofu-plan:infra/dotgithub -->' },
@@ -988,8 +989,8 @@ function planStatusFixture() {
   f.api.paginate = async () => comments;
   f.ctx.runId = 123;
   const report = (env = { WORKING_DIRECTORY: 'infra/github-org', AUTHORIZED: 'false' }) =>
-    stepScript(plan, 'Invalidate prior live Plan comment')(f.api, f.ctx, { notice() {} }, { env: { GITHUB_RUN_ATTEMPT: '1', ...env } });
-  return { ...f, updates, comments, report };
+    stepScript(plan, 'Invalidate prior live Plan comment')(f.api, f.ctx, { notice() {} }, { env: { GITHUB_RUN_ATTEMPT: '1', FAILURE_ATTEMPT: publication.failure_attempt, ...env } });
+  return { ...f, updates, comments, publication, report };
 }
 test('unavailable live Plan replaces only this module’s old bot comments, labels exact head', async () => {
   const f = planStatusFixture();
@@ -1042,13 +1043,17 @@ test('current live Plan updates only the matching bot comment with pagination', 
 });
 
 test('unavailable reporter runs even if authorization or Plan fails or skips', () => {
-  assert.match(plan, /report-unavailable:\n[^]*?needs: \[authorize, plan\]\n    if: >-\n      !cancelled\(\) && github\.repository == 'aletheia-works\/\.github' &&\n      needs\.plan\.result != 'success'/);
+  assert.match(plan, /report-unavailable:\n[^]*?needs: \[authorize, plan\]\n    if: >-\n      !cancelled\(\) && github\.repository == 'aletheia-works\/\.github' &&\n      needs\.plan\.result != 'success'\n    runs-on:/);
+  assert.match(plan, /outputs:\n      failure_attempt: \$\{\{ steps\.publish\.outputs\.failure_attempt \}\}/);
+  assert.match(stepBlock(plan, 'Post Plan to PR'), /id: publish\n/);
+  assert.match(stepBlock(plan, 'Invalidate prior live Plan comment'), /FAILURE_ATTEMPT: \$\{\{ needs\.plan\.outputs\.failure_attempt \}\}/);
 });
 
 async function publishPlan(f, status = 'failure', attempt = '1') {
   f.ctx.issue = { number: ownerEvent.number };
   f.ctx.actor = 'Owner';
-  await stepScript(plan, 'Post Plan to PR')(f.api, f.ctx, { notice() {} }, {
+  delete f.publication.failure_attempt;
+  await stepScript(plan, 'Post Plan to PR')(f.api, f.ctx, { notice() {}, setOutput: (key, value) => { f.publication[key] = value; } }, {
     env: { PLAN_OUTPUT_PATH: 'unused', WORKING_DIRECTORY: 'infra/github-org', FMT_STATUS: 'success', VALIDATE_STATUS: 'success', PLAN_STATUS: status, GITHUB_RUN_ATTEMPT: attempt },
   }, () => ({ readFileSync: () => 'synthetic Plan diagnostics' }));
 }
@@ -1073,7 +1078,7 @@ test('failed Plan diagnostics survive the final failure and unavailable reporter
 });
 
 test('unavailable reporter invalidates a previous run attempt or a newly unauthorized Plan', async () => {
-  for (const env of [{ GITHUB_RUN_ATTEMPT: '2', AUTHORIZED: 'true' }, { GITHUB_RUN_ATTEMPT: '1', AUTHORIZED: 'false' }]) {
+  for (const env of [{ GITHUB_RUN_ATTEMPT: '2', FAILURE_ATTEMPT: '2', AUTHORIZED: 'true' }, { GITHUB_RUN_ATTEMPT: '2', FAILURE_ATTEMPT: '', AUTHORIZED: 'true' }, { GITHUB_RUN_ATTEMPT: '1', AUTHORIZED: 'false' }]) {
     const f = planStatusFixture();
     await publishPlan(f);
     f.updates.length = 0;
@@ -1096,4 +1101,28 @@ test('Plan publication rechecks head after listing comments and before each writ
   };
   await publishPlan(g, 'success');
   assert.deepEqual(g.updates.map(c => c.comment_id), [1]);
+});
+
+test('reporter-only rerun preserves the earlier producing Plan attempt', async () => {
+  const f = planStatusFixture();
+  await publishPlan(f);
+  assert.equal(f.publication.failure_attempt, '1');
+  f.updates.length = 0;
+  await f.report({ WORKING_DIRECTORY: 'infra/github-org', AUTHORIZED: 'true', GITHUB_RUN_ATTEMPT: '2' });
+  assert.deepEqual(f.updates, []);
+  // A genuine rerun that posts a new failed Plan replaces the result.
+  await publishPlan(f, 'failure', '3');
+  assert.equal(f.publication.failure_attempt, '3');
+  f.updates.length = 0;
+  await f.report({ WORKING_DIRECTORY: 'infra/github-org', AUTHORIZED: 'true', GITHUB_RUN_ATTEMPT: '3' });
+  assert.deepEqual(f.updates, []);
+});
+
+test('a failure footer from a different workflow run is invalidated', async () => {
+  const f = planStatusFixture();
+  await publishPlan(f);
+  f.ctx.runId = 124;
+  f.updates.length = 0;
+  await f.report({ WORKING_DIRECTORY: 'infra/github-org', AUTHORIZED: 'true' });
+  assert.deepEqual(f.updates.map(c => c.comment_id), [1, 4]);
 });
