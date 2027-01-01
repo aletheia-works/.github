@@ -19,7 +19,7 @@ async function validate({ github, context, core, env }) {
       env.GITHUB_WORKFLOW_REF !== workflow || env.GITHUB_RUN_ATTEMPT !== '1') {
     throw new Error('Seed requires a fresh manual run on trusted main.');
   }
-  if (!Object.hasOwn(targets, env.MODULE) || !['verify', 'import'].includes(env.OPERATION)) throw new Error('Invalid Seed target or operation.');
+  if (!Object.hasOwn(targets, env.MODULE) || !['verify', 'import'].includes(env.OPERATION) || env.EXPECTED_SOURCE_RUN || env.EXPECTED_STATE_SHA256) throw new Error('Invalid Seed target or operation.');
   if (env.OPERATION === 'verify') {
     if (env.IMPORT_ADDRESS || env.IMPORT_ID || env.EXPECTED_RECOVERY_SOURCE) throw new Error('Verification does not accept import or recovery inputs.');
   } else if (!/^[A-Za-z_][^\r\n]*$/.test(env.IMPORT_ADDRESS ?? '') || !env.IMPORT_ID || /^-|[\r\n]/.test(env.IMPORT_ID)) {

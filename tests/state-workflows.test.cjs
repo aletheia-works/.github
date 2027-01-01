@@ -927,7 +927,7 @@ test('credential-free validation has no privileged events, state, token or secre
   assert.doesNotMatch(validate, /pull_request_target|id-token:|secrets\.|TF_TOKEN_GITHUB|TF_STATE_PASSPHRASE|download-artifact/);
   assert.match(validate, /permissions:\n  contents: read/);
   assert.match(validate, /persist-credentials: false/);
-  assert.match(validate, /module: \[github-org, dotgithub\]/);
+  assert.match(validate, /module: \[github-org, dotgithub, repositories\/paludarium, repositories\/formicarium, repositories\/vivarium, repositories\/coi-serviceworker\]/);
   assert.match(validate, /tofu fmt -check -recursive/);
   assert.match(validate, /tofu init -backend=false -input=false -lockfile=readonly/);
   assert.match(validate, /id: fmt\n/);

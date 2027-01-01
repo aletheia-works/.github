@@ -6,12 +6,12 @@ on:
       module:
         description: Local state module
         type: choice
-        options: [github-org, dotgithub]
+        options: [github-org, dotgithub, paludarium, formicarium, vivarium, coi-serviceworker]
         default: github-org
       operation:
         description: Verify access without changing state, or import an existing resource
         type: choice
-        options: [verify, import]
+        options: [verify, import, verify-source, adopt-source]
         default: verify
       import_address:
         description: Resource address (import only)
@@ -22,18 +22,24 @@ on:
       expected_recovery_source:
         description: Exact lost state pointer, only for confirmed lost-state recovery
         type: string
+      expected_source_run:
+        description: Verified source run (adopt-source only)
+        type: string
+      expected_state_sha256:
+        description: Verified encrypted state SHA-256 (adopt-source only)
+        type: string
 
 permissions: {}
 
 # Only imports share the existing state-writer group. Read-only verification
 # must never cancel a waiting Apply or backup.
 concurrency:
-  group: ${{ inputs.operation == 'verify' && format('opentofu-seed-verify-{0}', inputs.module) || (inputs.module == 'github-org' && 'terraform-state' || 'terraform-state-dotgithub') }}
+  group: ${{ inputs.operation == 'verify-source' && format('opentofu-migration-verify-{0}', inputs.module) || inputs.operation == 'adopt-source' && format('terraform-state-{0}', inputs.module) || inputs.operation == 'verify' && format('opentofu-seed-verify-{0}', inputs.module) || (inputs.module == 'github-org' && 'terraform-state' || 'terraform-state-dotgithub') }}
   cancel-in-progress: false
 
 jobs:
   seed:
-    if: github.repository == 'aletheia-works/.github' && github.ref == 'refs/heads/main'
+    if: github.repository == 'aletheia-works/.github' && github.ref == 'refs/heads/main' && (inputs.operation == 'verify' || inputs.operation == 'import')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: production
@@ -57,6 +63,8 @@ jobs:
           IMPORT_ADDRESS: ${{ inputs.import_address }}
           IMPORT_ID: ${{ inputs.import_id }}
           EXPECTED_RECOVERY_SOURCE: ${{ inputs.expected_recovery_source }}
+          EXPECTED_SOURCE_RUN: ${{ inputs.expected_source_run }}
+          EXPECTED_STATE_SHA256: ${{ inputs.expected_state_sha256 }}
         with:
           script: |
             await require('./.github/scripts/opentofu-oidc-seed.cjs').validate({github, context, core, env: process.env});
@@ -236,3 +244,22 @@ jobs:
         with:
           script: |
             await require('./.github/scripts/opentofu-oidc-variables.cjs').revokeVariablesToken({core, token: process.env.VARIABLES_TOKEN, fetch});
+
+  migrate:
+    if: >-
+      github.repository == 'aletheia-works/.github' &&
+      github.ref == 'refs/heads/main' &&
+      (inputs.operation == 'verify-source' || inputs.operation == 'adopt-source') &&
+      inputs.import_address == '' && inputs.import_id == '' && inputs.expected_recovery_source == ''
+    permissions:
+      contents: read
+      actions: write
+      id-token: write
+    uses: ./.github/workflows/terraform-state-migration.yml
+    with:
+      repository: ${{ inputs.module }}
+      operation: ${{ inputs.operation }}
+      expected_source_run: ${{ inputs.expected_source_run }}
+      expected_state_sha256: ${{ inputs.expected_state_sha256 }}
+    secrets:
+      TF_STATE_PASSPHRASE: ${{ secrets.TF_STATE_PASSPHRASE }}

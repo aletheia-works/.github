@@ -6,6 +6,7 @@ on:
     paths:
       - "infra/github-org/**"
       - "infra/dotgithub/**"
+      - "infra/repositories/**"
       - ".github/workflows/opentofu-validate.yml"
       - ".github/workflows/terraform-plan.yml"
       - ".github/workflows/opentofu-plan.yml"
@@ -17,6 +18,7 @@ on:
     paths:
       - "infra/github-org/**"
       - "infra/dotgithub/**"
+      - "infra/repositories/**"
       - ".github/workflows/opentofu-validate.yml"
       - ".github/workflows/terraform-plan.yml"
       - ".github/workflows/opentofu-plan.yml"
@@ -39,7 +41,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        module: [github-org, dotgithub]
+        module: [github-org, dotgithub, repositories/paludarium, repositories/formicarium, repositories/vivarium, repositories/coi-serviceworker]
     defaults:
       run:
         working-directory: infra/${{ matrix.module }}
