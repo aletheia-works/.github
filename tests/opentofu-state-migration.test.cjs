@@ -112,3 +112,27 @@ test('migration compares all current configuration files and exact effective cal
   mismatch = false; callerMismatch = true; await assert.rejects(verifySource(args), /workflow or effective inputs changed/);
   callerMismatch = false; extra = true; await assert.rejects(verifySource(args), /file sets differ/);
 });
+
+test('initial central Apply requires byte-identical adopted state, not just a no-change Plan', (t) => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { requireAdoptedBytes } = require('../.github/scripts/opentofu-state-migration.cjs');
+  const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'adopted-bytes-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const source = path.join(root, 'migration-source');
+  const dest = path.join(root, 'infra/repositories/vivarium');
+  fs.mkdirSync(source, { recursive: true });
+  fs.mkdirSync(dest, { recursive: true });
+  fs.writeFileSync(path.join(source, 'terraform.tfstate'), 'encrypted fixture A');
+  fs.writeFileSync(path.join(dest, 'terraform.tfstate'), 'encrypted fixture A');
+  const outputs = {};
+  const args = { root, runnerTemp: root, env: { SOURCE_REPOSITORY: 'vivarium' }, core: { info() {}, setOutput(k, v) { outputs[k] = v; } } };
+  requireAdoptedBytes(args);
+  fs.writeFileSync(path.join(source, 'terraform.tfstate'), 'encrypted fixture B');
+  assert.throws(() => requireAdoptedBytes(args), /Initial-only Apply refused.*use backup-central.*reconcile/);
+  assert.equal(outputs.bytes_mismatch, 'true');
+  delete outputs.bytes_mismatch;
+  fs.unlinkSync(path.join(source, 'terraform.tfstate'));
+  assert.throws(() => requireAdoptedBytes(args), /ENOENT/);
+  assert.equal(outputs.bytes_mismatch, undefined);
+});

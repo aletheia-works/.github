@@ -40,13 +40,30 @@ required installation permissions are accepted.
    recomputes the no-change Plan, checks source writers and pointer, copies
    encrypted bytes without editing them, and creates a new central pointer
    only if none exists. Never import or apply as part of transfer.
-5. Verify the central Plan and first Apply/Backup for that repository before
-   retiring its legacy workflow files. Retain the original encrypted
-   artifacts and pointer until their existing retention expires (90 days).
-   Verify the central scheduled backups before expiry. Never resume old
-   writers while central writers are active or restore stale source state
-   after a central Apply. If adoption reports a pointer readback failure,
-   inspect the central pointer and artifact before retrying.
+5. From the same main-only Seed entrypoint, run `operation=apply-central`
+   for the adopted repository. This initial operation requires a no-change
+   saved Plan, identical source and adopted encrypted bytes, an unchanged
+   source pointer, and disabled/drained source writers; it dispatches a fresh
+   `backup-central` run after successful state publication. Check both exact
+   encrypted artifacts and the new central pointer. At this stage backups
+   are manual apart from the first Apply's dispatch; renew with
+   backup-central before expiry. This Apply is only the initial cutover
+   proof; do not repeat it after verifying successful publication.
+   Routine central Apply and scheduled Backup are not yet deployed.
+   Keep the repository's GitHub infrastructure configuration frozen
+   until the separate routine central Apply workflow is deployed and
+   verified; do not resume the old writers. During this interval,
+   changes to that configuration cannot be applied. A
+   later encrypted-byte mismatch can be expected after publication, but
+   if the initial publication is unverified, reconcile both states
+   before trying again. An unresolved pending marker still requires
+   recovery. Do not retire legacy workflow files until
+   the separately reviewed scheduled central backups are deployed and
+   verified. Retain the original encrypted artifacts and pointer until
+   their existing retention expires (90 days). Never resume old writers while central writers
+   are active or restore stale source state after a central Apply. If adoption
+   reports a pointer readback failure, inspect the central pointer and
+   artifact before retrying.
 
 Shared modules can follow after the unchanged roots are safely transferred.
 Any resource address moves must be reviewed and preserve the live objects.

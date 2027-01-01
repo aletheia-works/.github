@@ -6,13 +6,17 @@ on:
   workflow_call:
     inputs:
       module:
-        description: Fixed state target (dotgithub or github-org).
+        description: Fixed local or centrally managed repository state target.
         type: string
         default: dotgithub
       require_no_changes:
         description: Require an unchanged Plan for the initial OIDC proof.
         type: boolean
         default: true
+    outputs:
+      state_published:
+        description: Encrypted state was published and the pending marker cleared.
+        value: ${{ jobs.apply.outputs.state_published }}
     secrets:
       TF_STATE_PASSPHRASE:
         required: true
@@ -20,12 +24,14 @@ on:
 permissions: {}
 
 concurrency:
-  group: ${{ inputs.module == 'github-org' && 'terraform-state' || 'terraform-state-dotgithub' }}
+  group: ${{ github.run_attempt != 1 && contains(fromJSON('["paludarium", "formicarium", "vivarium", "coi-serviceworker"]'), inputs.module) && format('central-apply-rerun-{0}', github.run_id) || inputs.module == 'github-org' && 'terraform-state' || format('terraform-state-{0}', inputs.module) }}
   cancel-in-progress: false
 
 jobs:
   apply:
     name: OpenTofu Apply
+    outputs:
+      state_published: ${{ steps.clear_pending.outcome == 'success' && steps.publish_pointer.outcome == 'success' && steps.apply.outcome == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: production
@@ -36,13 +42,14 @@ jobs:
       id-token: write
     defaults:
       run:
-        working-directory: ${{ inputs.module == 'github-org' && 'infra/github-org' || 'infra/dotgithub' }}
+        working-directory: ${{ contains(fromJSON('["github-org", "dotgithub"]'), inputs.module) && format('infra/{0}', inputs.module) || format('infra/repositories/{0}', inputs.module) }}
 
     steps:
       - name: Validate Apply authentication
         id: auth_guard
         env:
           APPLY_MODULE: ${{ inputs.module }}
+          REQUIRE_NO_CHANGES: ${{ inputs.require_no_changes }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
@@ -51,8 +58,19 @@ jobs:
               dotgithub: { directory: 'infra/dotgithub', caller: '.github/workflows/dotgithub-terraform-apply.yml', pointer: 'LATEST_APPLY_RUN_ID_DOTGITHUB', artifact: 'terraform-state-dotgithub' },
               'github-org': { directory: 'infra/github-org', caller: '.github/workflows/org-terraform-apply.yml', pointer: 'LATEST_APPLY_RUN_ID', artifact: 'terraform-state' },
             };
-            if (!Object.hasOwn(targets, module)) throw new Error('Unknown Apply module');
-            const target = targets[module];
+            const external = ['paludarium', 'formicarium', 'vivarium', 'coi-serviceworker'].includes(module);
+            if (!Object.hasOwn(targets, module) && !external) throw new Error('Unknown Apply module');
+            const target = external ? {
+              directory: 'infra/repositories/' + module,
+              caller: '.github/workflows/opentofu-seed.yml',
+              pointer: 'LATEST_APPLY_RUN_ID_' + module.toUpperCase().replaceAll('-', '_'),
+              artifact: 'terraform-state-' + module,
+            } : targets[module];
+            if (external && (context.eventName !== 'workflow_dispatch' ||
+                context.payload.inputs?.operation !== 'apply-central' ||
+                context.payload.inputs?.module !== module || process.env.REQUIRE_NO_CHANGES !== 'true')) {
+              throw new Error('Initial central Apply requires exact manual no-change verification.');
+            }
             if (context.repo.owner !== 'aletheia-works' || context.repo.repo !== '.github' ||
                 context.ref !== 'refs/heads/main' || !['push', 'workflow_dispatch'].includes(context.eventName) ||
                 process.env.GITHUB_WORKFLOW_REF !== 'aletheia-works/.github/' + target.caller + '@refs/heads/main') {
@@ -62,6 +80,7 @@ jobs:
             core.setOutput('caller_path', target.caller);
             core.setOutput('pointer', target.pointer);
             core.setOutput('artifact', target.artifact);
+            core.setOutput('external', String(external));
             const attempt = process.env.GITHUB_RUN_ATTEMPT;
             if (!/^[1-9][0-9]*$/.test(attempt ?? '')) throw new Error('Invalid Apply attempt');
             const rerun = attempt !== '1';
@@ -92,6 +111,7 @@ jobs:
               '.github/scripts/opentofu-oidc-apply.sh',
               '.github/scripts/opentofu-oidc-variables.cjs',
             ];
+            if (process.env.CALLER_PATH === '.github/workflows/opentofu-seed.yml') inputs.push('.github/workflows/opentofu-operations.yml', '.github/scripts/opentofu-state-migration.cjs', '.github/scripts/opentofu-oidc-seed.cjs');
             const fingerprint = async sha => {
               const { data: commit } = await github.rest.git.getCommit({ ...context.repo, commit_sha: sha });
               const { data: tree } = await github.rest.git.getTree({ ...context.repo, tree_sha: commit.tree.sha, recursive: 'true' });
@@ -120,6 +140,24 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+
+      - name: Mint central Apply membership token
+        id: central_members
+        if: steps.auth_guard.outputs.external == 'true' && steps.auth_guard.outputs.rerun == 'false'
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.BOT_CLIENT_ID }}
+          owner: aletheia-works
+          repositories: .github
+          permission-members: read
+
+      - name: Require active Owner for central Apply
+        if: steps.auth_guard.outputs.external == 'true' && steps.auth_guard.outputs.rerun == 'false'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          github-token: ${{ steps.central_members.outputs.token }}
+          script: |
+            await require('./.github/scripts/opentofu-oidc-seed.cjs').owner({github, context});
 
       - name: Mint scoped Variables token
         id: oidc
@@ -187,6 +225,17 @@ jobs:
           permission-organization-custom-org-roles: read
           permission-administration: write
           permission-actions: read
+
+      - name: Mint central repository provider token
+        id: central_app
+        if: steps.auth_guard.outputs.rerun == 'false' && steps.auth_guard.outputs.external == 'true'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          CLIENT_ID: ${{ vars.BOT_CLIENT_ID }}
+          SOURCE_REPOSITORY: ${{ inputs.module }}
+        with:
+          script: |
+            await require('./.github/scripts/opentofu-oidc-variables.cjs').mintRepositoryProviderToken({core, env: process.env, fetch, repository: process.env.SOURCE_REPOSITORY, access: 'write'});
 
       # A reusable caller must use a fresh run for apply after seed. Do
       # not proceed with stale state or replace an artifact from an earlier
@@ -267,12 +316,69 @@ jobs:
           echo "::error::${VARIABLE} points at run ${RUN_ID}, but its ${ARTIFACT} artifact could not be downloaded. Refusing to continue with an empty state. Retry if transient. If confirmed lost, disable and drain the module apply and backup callers before recovery imports; follow the module README, then rebuild ${MODULE_DIR} in a new Seed Terraform State run with start_from_empty_state=true and expected_recovery_source equal to the current repository variable; disable both after the first import. Import every remaining resource in a fresh run."
           exit 1
 
+      - name: Mint source Variables read token for initial Apply
+        id: central_source_vars
+        if: steps.auth_guard.outputs.external == 'true'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          CLIENT_ID: ${{ vars.BOT_CLIENT_ID }}
+          SOURCE_REPOSITORY: ${{ inputs.module }}
+        with:
+          script: |
+            await require('./.github/scripts/opentofu-oidc-variables.cjs').mintVariablesToken({core, env: process.env, fetch, access: 'read', repository: process.env.SOURCE_REPOSITORY});
+
+      - name: Read source pointer for initial Apply
+        id: central_source
+        if: steps.auth_guard.outputs.external == 'true'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          SOURCE_REPOSITORY: ${{ inputs.module }}
+          VARIABLES_TOKEN: ${{ steps.central_source_vars.outputs.token }}
+        with:
+          script: |
+            await require('./.github/scripts/opentofu-oidc-variables.cjs').readMigrationPointer({core, env: process.env, fetch});
+
+      - name: Verify retired source artifact
+        if: steps.auth_guard.outputs.external == 'true'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          SOURCE_REPOSITORY: ${{ inputs.module }}
+          SOURCE_RUN_ID: ${{ steps.central_source.outputs.run_id }}
+          OPERATION: adopt-source
+        with:
+          github-token: ${{ steps.central_app.outputs.token }}
+          script: |
+            const migration = require('./.github/scripts/opentofu-state-migration.cjs');
+            await migration.drained({github, env: process.env});
+            await migration.inspectSourceArtifact({github, core, env: process.env});
+
+      - name: Download retired source encrypted state
+        if: steps.auth_guard.outputs.external == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          repository: aletheia-works/${{ inputs.module }}
+          name: terraform-state
+          path: ${{ runner.temp }}/migration-source
+          run-id: ${{ steps.central_source.outputs.run_id }}
+          github-token: ${{ steps.central_app.outputs.token }}
+
+      - name: Require identical adopted state before initial Apply
+        id: initial_bytes
+        if: steps.auth_guard.outputs.external == 'true'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          SOURCE_REPOSITORY: ${{ inputs.module }}
+        with:
+          script: |
+            require('./.github/scripts/opentofu-state-migration.cjs').requireAdoptedBytes({core, env: process.env});
+
       - name: Prepare saved Plan
         env:
-          GH_TOKEN: ${{ steps.app.outputs.token || steps.org_app.outputs.token }}
+          GH_TOKEN: ${{ steps.app.outputs.token || steps.org_app.outputs.token || steps.central_app.outputs.token }}
+          APPLY_MODULE: ${{ inputs.module }}
           TF_STATE_PASSPHRASE: ${{ secrets.TF_STATE_PASSPHRASE }}
           REQUIRE_NO_CHANGES: ${{ inputs.require_no_changes }}
-        run: bash ../../.github/scripts/opentofu-oidc-apply.sh prepare
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/opentofu-oidc-apply.sh" prepare
 
       - name: Verify current main before marking Apply pending
         id: freshness_after
@@ -295,6 +401,7 @@ jobs:
               '.github/scripts/opentofu-oidc-apply.sh',
               '.github/scripts/opentofu-oidc-variables.cjs',
             ];
+            if (process.env.CALLER_PATH === '.github/workflows/opentofu-seed.yml') inputs.push('.github/workflows/opentofu-operations.yml', '.github/scripts/opentofu-state-migration.cjs', '.github/scripts/opentofu-oidc-seed.cjs');
             const fingerprint = async sha => {
               const { data: commit } = await github.rest.git.getCommit({ ...context.repo, commit_sha: sha });
               const { data: tree } = await github.rest.git.getTree({ ...context.repo, tree_sha: commit.tree.sha, recursive: 'true' });
@@ -320,6 +427,20 @@ jobs:
       # Record that a mutation is about to start. This marker survives a
       # failed or cancelled upload/recording step, so the next run cannot
       # silently operate on the last good (but potentially stale) state.
+      - name: Require retired source writers before central Apply
+        if: steps.auth_guard.outputs.external == 'true'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          SOURCE_REPOSITORY: ${{ inputs.module }}
+          OPERATION: adopt-source
+          VARIABLES_TOKEN: ${{ steps.central_source_vars.outputs.token }}
+          EXPECTED_RUN_ID: ${{ steps.central_source.outputs.run_id }}
+        with:
+          github-token: ${{ steps.central_app.outputs.token }}
+          script: |
+            await require('./.github/scripts/opentofu-state-migration.cjs').drained({github, env: process.env});
+            await require('./.github/scripts/opentofu-oidc-variables.cjs').readMigrationPointer({core, env: process.env, fetch, requireExpected: true});
+
       - name: Mark apply pending
         id: mark_pending
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
@@ -346,9 +467,10 @@ jobs:
       - name: Tofu Apply
         id: apply
         env:
-          GH_TOKEN: ${{ steps.app.outputs.token || steps.org_app.outputs.token }}
+          GH_TOKEN: ${{ steps.app.outputs.token || steps.org_app.outputs.token || steps.central_app.outputs.token }}
+          APPLY_MODULE: ${{ inputs.module }}
           TF_STATE_PASSPHRASE: ${{ secrets.TF_STATE_PASSPHRASE }}
-        run: bash ../../.github/scripts/opentofu-oidc-apply.sh apply
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/opentofu-oidc-apply.sh" apply
 
       # Preserve partial state from an attempted apply, but never publish
       # an unencrypted legacy input or a state from a skipped apply.
@@ -464,6 +586,10 @@ jobs:
       # failure comments on the existing open issue rather than filing a
       # new one per run. The hidden HTML marker distinguishes auto-filed
       # issues from human-filed ones that happen to share the label.
+      # A byte mismatch on an initial-only dispatch is a failed precondition,
+      # not proof of a failed mutation. The error tells the owner to verify
+      # previous publication or reconcile the mismatch before first Apply.
+      # Do not auto-file a mutation recovery issue for that refusal.
       - name: Notify on failure
         if: >-
           always() && steps.auth_guard.outcome == 'success' &&
@@ -473,7 +599,8 @@ jobs:
           steps.apply.outcome == 'cancelled' ||
           steps.require_state.outcome == 'failure' ||
           (contains(fromJSON('["success", "failure", "cancelled"]'), steps.mark_pending.outcome) && steps.clear_pending.outcome != 'success') ||
-          (failure() && steps.artifact_guard.outputs.artifact_exists != 'true'))))
+          (failure() && steps.artifact_guard.outputs.artifact_exists != 'true' &&
+           !(steps.initial_bytes.outputs.bytes_mismatch == 'true' && steps.pending_guard.outcome == 'success' && steps.mark_pending.outcome == 'skipped')))))
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           WORKING_DIRECTORY: ${{ steps.auth_guard.outputs.module_dir }}
@@ -573,6 +700,7 @@ jobs:
       # Auto-close paired to "Notify on failure": when apply succeeds,
       # close any open auto-filed failure issue for this module.
       - name: Auto-close resolved failure issue
+        continue-on-error: true
         if: always() && steps.auth_guard.outcome == 'success' && steps.apply.outcome == 'success' && steps.publish_pointer.outcome == 'success' && steps.clear_pending.outcome == 'success'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
@@ -620,9 +748,43 @@ jobs:
           APPLY_MODULE: ${{ inputs.module }}
         run: |
           case "$APPLY_MODULE" in
-            dotgithub|github-org) rm -rf -- "$TEMP_DIR/$APPLY_MODULE-oidc-apply" ;;
+            dotgithub|github-org|paludarium|formicarium|vivarium|coi-serviceworker) rm -rf -- "$TEMP_DIR/$APPLY_MODULE-oidc-apply" ;;
             *) exit 1 ;;
           esac
+
+      - name: Revoke source Variables read token
+        if: always() && steps.central_source_vars.outputs.token != ''
+        continue-on-error: ${{ steps.clear_pending.outcome == 'success' }}
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          VARIABLES_TOKEN: ${{ steps.central_source_vars.outputs.token }}
+        with:
+          script: |
+            await require('./.github/scripts/opentofu-oidc-variables.cjs').revokeVariablesToken({core, token: process.env.VARIABLES_TOKEN, fetch});
+
+      - name: Revoke central repository provider token
+        # A completed state publication must still trigger its backup if token cleanup is unconfirmed.
+        continue-on-error: ${{ steps.apply.outcome == 'success' && steps.publish_pointer.outcome == 'success' && steps.clear_pending.outcome == 'success' }}
+        if: always() && steps.central_app.outputs.token != ''
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          PROVIDER_TOKEN: ${{ steps.central_app.outputs.token }}
+        with:
+          script: |
+            const { revokeVariablesToken } = require('./.github/scripts/opentofu-oidc-variables.cjs');
+            for (let attempt = 1; attempt <= 3; attempt++) {
+              try {
+                await revokeVariablesToken({ core, token: process.env.PROVIDER_TOKEN, fetch });
+                return;
+              } catch {
+                if (attempt < 3) {
+                  await new Promise(resolve => setTimeout(resolve, attempt * 1000));
+                }
+              }
+            }
+            core.warning('provider token revocation could not be confirmed; the short-lived token expires automatically. Inspect this cleanup step.');
+            throw new Error('provider token revocation unconfirmed');
+
 
       - name: Revoke scoped Variables token
         # A completed state publication must still trigger its backup if token cleanup is unconfirmed.

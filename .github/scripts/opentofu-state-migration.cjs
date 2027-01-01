@@ -135,6 +135,20 @@ function fingerprint({ core, env, runnerTemp = process.env.RUNNER_TEMP }) {
   core.info('Encrypted source state SHA-256: ' + hash);
 }
 
+function requireAdoptedBytes({core, env, root = process.cwd(), runnerTemp = process.env.RUNNER_TEMP}) {
+  const t = target(env.SOURCE_REPOSITORY);
+  const source = path.join(runnerTemp, 'migration-source', 'terraform.tfstate');
+  const adopted = path.join(root, t.directory, 'terraform.tfstate');
+  for (const file of [source, adopted]) {
+    if (!fs.lstatSync(file).isFile()) throw new Error('Expected recorded encrypted state file.');
+  }
+  if (!fs.readFileSync(source).equals(fs.readFileSync(adopted))) {
+    core.setOutput('bytes_mismatch', 'true');
+    throw new Error('Initial-only Apply refused: source and central encrypted state bytes differ. If initial publication is already verified, use backup-central instead of repeating Apply. Otherwise inspect both states and reconcile before the initial Apply. No mutation started.');
+  }
+  core.info('PASS: source and adopted encrypted state bytes match');
+}
+
 async function requireEmptyDestination({ github, context, env }) {
   const t = target(env.SOURCE_REPOSITORY);
   await github.rest.actions.listRepoVariables({ ...context.repo, per_page: 1 });
@@ -157,4 +171,4 @@ async function publish({ github, context, core, env }) {
   core.info('PASS: migrated encrypted state pointer published');
 }
 
-module.exports = { target, validate, verifySource, inspectSourceArtifact, drained, fingerprint, requireEmptyDestination, publish };
+module.exports = { target, validate, verifySource, inspectSourceArtifact, drained, fingerprint, requireAdoptedBytes, requireEmptyDestination, publish };

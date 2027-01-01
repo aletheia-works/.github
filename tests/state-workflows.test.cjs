@@ -465,6 +465,18 @@ test('backup OIDC authentication binds each trusted main caller to its own state
     }
     await assert.rejects(() => check({}, { ...trusted, eventName: 'workflow_run' }), /Unexpected OIDC backup event/);
   }
+  for (const module of ['paludarium', 'formicarium', 'vivarium', 'coi-serviceworker']) {
+    const env = { GITHUB_WORKFLOW_REF: 'aletheia-works/.github/.github/workflows/opentofu-seed.yml@refs/heads/main',
+      MODULE_DIR: 'infra/repositories/' + module, STATE_ARTIFACT_NAME: 'terraform-state-' + module,
+      STATE_RUN_ID_VARIABLE: 'LATEST_APPLY_RUN_ID_' + module.toUpperCase().replaceAll('-', '_') };
+    env.GITHUB_RUN_ATTEMPT = '1';
+    const context = { ...trusted, payload: { inputs: { operation: 'backup-central', module } } };
+    await step({}, context, {}, { env });
+    await assert.rejects(() => step({}, context, {}, { env: { ...env, GITHUB_RUN_ATTEMPT: '2' } }), /fresh dispatch/);
+    await assert.rejects(() => step({}, context, {}, { env: { ...env, STATE_ARTIFACT_NAME: 'terraform-state' } }), /Unexpected OIDC state target/);
+    await assert.rejects(() => step({}, { ...context, payload: { inputs: { operation: 'apply-central', module } } }, {}, { env }), /trusted main-only/);
+    await assert.rejects(() => step({}, { ...context, eventName: 'pull_request_target' }, {}, { env }), /trusted main-only/);
+  }
 });
 
 test('both existing local callers own all backup events without PAT fallback; the legacy cap stays intact', () => {
@@ -499,9 +511,8 @@ test('both existing local callers own all backup events without PAT fallback; th
 });
 
 test('OIDC and legacy backup retain identical state guards and artifact handling', () => {
-  for (const yaml of [backup, oidcBackup]) {
-    assert.match(yaml, /group: \$\{\{ inputs\.state_artifact_name \}\}\s+cancel-in-progress: false/);
-  }
+  assert.match(backup, /group: \$\{\{ inputs\.state_artifact_name \}\}\s+cancel-in-progress: false/);
+  assert.match(oidcBackup, /group: \$\{\{ github\.run_attempt != 1 && github\.event_name == 'workflow_dispatch' && github\.event\.inputs\.operation == 'backup-central' && format\('central-backup-rerun-\{0\}', github\.run_id\) \|\| inputs\.state_artifact_name \}\}\s+cancel-in-progress: false/);
   for (const step of [
     'Warn about unresolved apply', 'Require a new state artifact',
     'Resolve the run holding the state', 'Point the run-id variable at this run',
@@ -652,6 +663,15 @@ test('OIDC Apply authenticates only from its exact trusted main caller', async (
   assert.equal(outputs.artifact, 'terraform-state');
   assert.equal(outputs.module_dir, 'infra/github-org');
   await assert.rejects(() => check(trusted, { ...orgEnv, GITHUB_WORKFLOW_REF: env.GITHUB_WORKFLOW_REF }), /trusted main entrypoint/);
+  const central = { ...env, APPLY_MODULE: 'vivarium', REQUIRE_NO_CHANGES: 'true', GITHUB_WORKFLOW_REF: 'aletheia-works/.github/.github/workflows/opentofu-seed.yml@refs/heads/main' };
+  const dispatch = { ...trusted, eventName: 'workflow_dispatch', payload: { inputs: { operation: 'apply-central', module: 'vivarium' } } };
+  await check(dispatch, central);
+  assert.equal(outputs.pointer, 'LATEST_APPLY_RUN_ID_VIVARIUM');
+  assert.equal(outputs.artifact, 'terraform-state-vivarium');
+  assert.equal(outputs.module_dir, 'infra/repositories/vivarium');
+  await assert.rejects(() => check(dispatch, { ...central, REQUIRE_NO_CHANGES: 'false' }), /exact manual no-change/);
+  await assert.rejects(() => check({ ...dispatch, payload: { inputs: { operation: 'backup-central', module: 'vivarium' } } }, central), /exact manual no-change/);
+  await assert.rejects(() => check(trusted, central), /exact manual no-change/);
   for (const module of ['unknown', '__proto__', 'constructor', '../dotgithub']) await assert.rejects(() => check(trusted, { ...env, APPLY_MODULE: module }), /Unknown Apply module/);
   assert.ok(oidcApply.indexOf('      - name: ' + step) < oidcApply.indexOf('      - name: Mint scoped Variables token'));
 });
@@ -705,7 +725,7 @@ test('OIDC reruns read the pending marker but cannot mint provider credentials o
 });
 
 test('OIDC Apply keeps the state writer contract and separate scoped tokens', () => {
-  assert.match(oidcApply, /group: \$\{\{ inputs\.module == 'github-org' && 'terraform-state' \|\| 'terraform-state-dotgithub' \}\}\n  cancel-in-progress: false/);
+  assert.match(oidcApply, /group: \$\{\{ github\.run_attempt != 1 .*?format\('central-apply-rerun-\{0\}', github\.run_id\) \|\| inputs\.module == 'github-org' && 'terraform-state' \|\| format\('terraform-state-\{0\}', inputs\.module\) \}\}\n  cancel-in-progress: false/);
   assert.match(oidcApply, /environment: production/);
   assert.match(oidcApply, /permissions:\n      contents: read\n      actions: write\n      issues: write\n      id-token: write/);
   assert.match(oidcApply, /workflow_call:/);
@@ -722,9 +742,13 @@ test('OIDC Apply keeps the state writer contract and separate scoped tokens', ()
     assert.match(stepBlock(oidcApply, step), /github-token: \$\{\{ steps\.oidc\.outputs\.token \}\}/);
   }
   for (const step of ['Prepare saved Plan', 'Tofu Apply']) {
-    assert.match(stepBlock(oidcApply, step), /GH_TOKEN: \$\{\{ steps\.app\.outputs\.token \|\| steps\.org_app\.outputs\.token \}\}/);
+    assert.match(stepBlock(oidcApply, step), /GH_TOKEN: \$\{\{ steps\.app\.outputs\.token \|\| steps\.org_app\.outputs\.token \|\| steps\.central_app\.outputs\.token \}\}/);
     assert.match(stepBlock(oidcApply, step), /TF_STATE_PASSPHRASE: \$\{\{ secrets\.TF_STATE_PASSPHRASE \}\}/);
   }
+  assert.match(stepBlock(oidcApply, 'Mint central repository provider token'), /mintRepositoryProviderToken\(.*access: 'write'/);
+  const revokeProvider = stepBlock(oidcApply, 'Revoke central repository provider token');
+  assert.match(revokeProvider, /if: always\(\) && steps\.central_app\.outputs\.token != ''/);
+  assert.match(revokeProvider, /revokeVariablesToken\(.*process\.env\.PROVIDER_TOKEN/);
   assert.equal((oidcApply.match(/secrets\.TF_STATE_PASSPHRASE/g) || []).length, 2);
   assert.match(stepBlock(oidcApply, 'Upload state artifact'), /name: \$\{\{ steps\.auth_guard\.outputs\.artifact \}\}\n          path: \$\{\{ steps\.auth_guard\.outputs\.module_dir \}\}\/terraform\.tfstate/);
   assert.match(stepBlock(oidcApply, 'Upload state artifact'), /overwrite: false/);
@@ -1223,4 +1247,18 @@ test('edited and CRLF Plan comments remain identifiable without trusting output 
   f.updates.length = 0;
   await publishPlan(f, 'success', '1', '12');
   assert.deepEqual(f.updates.map(c => c.comment_id), [1, 4]);
+});
+
+test('central initial Apply checks source bytes and pointer before mutation; backup follows publication', () => {
+  const ops = workflow('opentofu-operations');
+  const seed = workflow('opentofu-seed');
+  assert.match(seed, /central-operations:\n    if: >-\n      github.run_attempt == 1/);
+  assert.match(seed, /invalid-central-operation:[\s\S]*?github.run_attempt != 1[\s\S]*?exit 1/);
+  assert.match(ops, /always\(\) && github.run_attempt == 1 && needs.apply.outputs.state_published == 'true'/);
+  assert.match(ops, /Report backup dispatch failure[\s\S]*?issues.create/);
+  assert.match(stepBlock(oidcApply, 'Require identical adopted state before initial Apply'), /requireAdoptedBytes/);
+  assert.match(stepBlock(oidcApply, 'Notify on failure'), /!\(steps\.initial_bytes\.outputs\.bytes_mismatch == 'true' && steps\.pending_guard\.outcome == 'success' && steps\.mark_pending\.outcome == 'skipped'\)/);
+  assert.ok(oidcApply.indexOf('Require identical adopted state before initial Apply') < oidcApply.indexOf('Prepare saved Plan'));
+  assert.match(stepBlock(oidcApply, 'Require retired source writers before central Apply'), /readMigrationPointer.*requireExpected: true/);
+  assert.ok(oidcApply.indexOf('Require retired source writers before central Apply') < oidcApply.indexOf('Mark apply pending'));
 });
