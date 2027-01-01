@@ -412,6 +412,17 @@ jobs:
             // Marker scoped by working_directory so one PR can carry plan
             // comments for multiple modules without collision.
             const marker = `<!-- tofu-plan:${workingDir} -->`;
+            const runNumber = process.env.GITHUB_RUN_NUMBER;
+            const runAttempt = process.env.GITHUB_RUN_ATTEMPT;
+            if (local && (!/^[1-9][0-9]*$/.test(runNumber ?? '') || !/^[1-9][0-9]*$/.test(runAttempt ?? ''))) {
+              throw new Error('Missing Plan run ordering');
+            }
+            const runMarker = '<!-- tofu-plan-run:' + runNumber + ':' + runAttempt + ' -->';
+            const newer = c => {
+              const match = c.body?.trimEnd().match(/\n<!-- tofu-plan-run:([1-9][0-9]*):([1-9][0-9]*) -->$/);
+              return match && (BigInt(match[1]) > BigInt(runNumber) ||
+                (match[1] === runNumber && BigInt(match[2]) > BigInt(runAttempt)));
+            };
             // Preserve a failed Plan posted by this exact run attempt. Earlier
             // results (including a rerun of the same head) remain invalidatable.
             const failureMarker = local && planStatus === 'failure'
@@ -438,7 +449,7 @@ jobs:
 
             ---
             *Triggered by: @${context.actor} | Planned head: ${context.payload.pull_request.head.sha}*
-            ${marker}${failureMarker}
+            ${marker}${failureMarker}${local ? '\n' + runMarker : ''}
             `;
 
             // Update the existing bot comment for this module if one exists,
@@ -450,6 +461,7 @@ jobs:
             const matches = comments.filter(c =>
               (local ? c.user?.login === 'github-actions[bot]' : c.user.type === 'Bot') && c.body.includes(marker)
             );
+            if (local && matches.some(newer)) { core.notice('Skipping publication for an older Plan run'); return; }
             const botComments = local ? matches : matches.slice(0, 1);
 
             if (!(await current())) { core.notice('Skipping publication for a superseded PR head'); return; }
@@ -508,17 +520,32 @@ jobs:
             };
             if (!(await current())) return;
             const marker = '<!-- tofu-plan:' + module + ' -->';
+            const runNumber = process.env.GITHUB_RUN_NUMBER;
+            const runAttempt = process.env.GITHUB_RUN_ATTEMPT;
+            if ((!/^[1-9][0-9]*$/.test(runNumber ?? '') || !/^[1-9][0-9]*$/.test(runAttempt ?? ''))) {
+              throw new Error('Missing Plan run ordering');
+            }
+            const runMarker = '<!-- tofu-plan-run:' + runNumber + ':' + runAttempt + ' -->';
+            const newer = c => {
+              const match = c.body?.trimEnd().match(/\n<!-- tofu-plan-run:([1-9][0-9]*):([1-9][0-9]*) -->$/);
+              return match && (BigInt(match[1]) > BigInt(runNumber) ||
+                (match[1] === runNumber && BigInt(match[2]) > BigInt(runAttempt)));
+            };
             const comments = await github.paginate(github.rest.issues.listComments, {
               ...context.repo, issue_number: event.number, per_page: 100,
             });
             // A reporter-only rerun retains the producing Plan job's output.
-            // A new Plan that never posted a failure has no such output.
+            // The output identifies the producing attempt, not whether each
+            // comment write succeeded. Only its actual footer is preserved.
             const attempt = process.env.FAILURE_ATTEMPT;
             const failureMarker = /^[1-9][0-9]*$/.test(attempt ?? '')
               ? '<!-- tofu-plan-failure:' + module + ':' + event.head.sha + ':' + context.runId + ':' + attempt + ' -->'
               : null;
-            const previous = comments.filter(c => c.user?.login === 'github-actions[bot]' && c.body?.includes(marker) &&
-              !(process.env.AUTHORIZED === 'true' && failureMarker && c.body.trimEnd().endsWith(marker + '\n' + failureMarker)));
+            const matches = comments.filter(c => c.user?.login === 'github-actions[bot]' && c.body?.includes(marker));
+            if (matches.some(newer)) { core.notice('Skipping publication for an older Plan run'); return; }
+            const publishedFailure = failureMarker && marker + '\n' + failureMarker + '\n<!-- tofu-plan-run:' + runNumber + ':' + attempt + ' -->';
+            const previous = matches.filter(c =>
+              !(process.env.AUTHORIZED === 'true' && publishedFailure && c.body.trimEnd().endsWith(publishedFailure)));
             if (previous.length === 0) {
               core.notice('No prior Plan comment to invalidate.');
               return;
@@ -536,6 +563,7 @@ jobs:
               'Current head: ' + event.head.sha,
               'Run: https://github.com/' + context.repo.owner + '/' + context.repo.repo + '/actions/runs/' + context.runId,
               marker,
+              runMarker,
             ].join('\n');
             for (const comment of previous) {
               if (!(await current())) return;

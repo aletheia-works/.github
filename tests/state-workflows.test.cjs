@@ -989,7 +989,7 @@ function planStatusFixture() {
   f.api.paginate = async () => comments;
   f.ctx.runId = 123;
   const report = (env = { WORKING_DIRECTORY: 'infra/github-org', AUTHORIZED: 'false' }) =>
-    stepScript(plan, 'Invalidate prior live Plan comment')(f.api, f.ctx, { notice() {} }, { env: { GITHUB_RUN_ATTEMPT: '1', FAILURE_ATTEMPT: publication.failure_attempt, ...env } });
+    stepScript(plan, 'Invalidate prior live Plan comment')(f.api, f.ctx, { notice() {} }, { env: { GITHUB_RUN_NUMBER: '10', GITHUB_RUN_ATTEMPT: '1', FAILURE_ATTEMPT: publication.failure_attempt, ...env } });
   return { ...f, updates, comments, publication, report };
 }
 test('unavailable live Plan replaces only this module’s old bot comments, labels exact head', async () => {
@@ -1036,7 +1036,7 @@ test('current live Plan updates only the matching bot comment with pagination', 
   f.ctx.issue = { number: ownerEvent.number };
   f.ctx.actor = 'Owner';
   await stepScript(plan, 'Post Plan to PR')(f.api, f.ctx, { notice() {} }, {
-    env: { PLAN_OUTPUT_PATH: 'unused', WORKING_DIRECTORY: 'infra/github-org', FMT_STATUS: 'success', VALIDATE_STATUS: 'success', PLAN_STATUS: 'success' },
+    env: { PLAN_OUTPUT_PATH: 'unused', WORKING_DIRECTORY: 'infra/github-org', FMT_STATUS: 'success', VALIDATE_STATUS: 'success', PLAN_STATUS: 'success', GITHUB_RUN_NUMBER: '10', GITHUB_RUN_ATTEMPT: '1' },
   }, () => ({ readFileSync: () => 'No changes.' }));
   assert.deepEqual(f.updates.map(c => c.comment_id), [1, 4]);
   assert.ok(f.updates[0].body.includes('Planned head: ' + ownerHead));
@@ -1049,12 +1049,12 @@ test('unavailable reporter runs even if authorization or Plan fails or skips', (
   assert.match(stepBlock(plan, 'Invalidate prior live Plan comment'), /FAILURE_ATTEMPT: \$\{\{ needs\.plan\.outputs\.failure_attempt \}\}/);
 });
 
-async function publishPlan(f, status = 'failure', attempt = '1') {
+async function publishPlan(f, status = 'failure', attempt = '1', runNumber = '10') {
   f.ctx.issue = { number: ownerEvent.number };
   f.ctx.actor = 'Owner';
   delete f.publication.failure_attempt;
   await stepScript(plan, 'Post Plan to PR')(f.api, f.ctx, { notice() {}, setOutput: (key, value) => { f.publication[key] = value; } }, {
-    env: { PLAN_OUTPUT_PATH: 'unused', WORKING_DIRECTORY: 'infra/github-org', FMT_STATUS: 'success', VALIDATE_STATUS: 'success', PLAN_STATUS: status, GITHUB_RUN_ATTEMPT: attempt },
+    env: { PLAN_OUTPUT_PATH: 'unused', WORKING_DIRECTORY: 'infra/github-org', FMT_STATUS: 'success', VALIDATE_STATUS: 'success', PLAN_STATUS: status, GITHUB_RUN_NUMBER: runNumber, GITHUB_RUN_ATTEMPT: attempt },
   }, () => ({ readFileSync: () => 'synthetic Plan diagnostics' }));
 }
 
@@ -1125,4 +1125,42 @@ test('a failure footer from a different workflow run is invalidated', async () =
   f.updates.length = 0;
   await f.report({ WORKING_DIRECTORY: 'infra/github-org', AUTHORIZED: 'true' });
   assert.deepEqual(f.updates.map(c => c.comment_id), [1, 4]);
+});
+
+test('older Plan runs cannot overwrite a newer result for the same head', async () => {
+  for (const newerStatus of ['success', 'failure', 'unavailable']) {
+    const f = planStatusFixture();
+    await publishPlan(f);
+    const oldOutput = f.publication.failure_attempt;
+    f.ctx.runId = 124;
+    if (newerStatus === 'unavailable') {
+      await f.report({ WORKING_DIRECTORY: 'infra/github-org', AUTHORIZED: 'false', GITHUB_RUN_NUMBER: '11' });
+    } else {
+      await publishPlan(f, newerStatus, '1', '11');
+    }
+    const newerBodies = f.comments.map(c => c.body);
+    f.ctx.runId = 123;
+    f.updates.length = 0;
+    await f.report({ WORKING_DIRECTORY: 'infra/github-org', AUTHORIZED: 'true', FAILURE_ATTEMPT: oldOutput, GITHUB_RUN_NUMBER: '10', GITHUB_RUN_ATTEMPT: '2' });
+    await publishPlan(f, 'success', '2', '10');
+    assert.deepEqual(f.updates, []);
+    assert.deepEqual(f.comments.map(c => c.body), newerBodies);
+    // A genuinely newer run can still supersede the previous result.
+    f.ctx.runId = 125;
+    await publishPlan(f, 'success', '1', '12');
+    assert.deepEqual(f.updates.map(c => c.comment_id), [1, 4]);
+    assert.ok(f.updates.every(c => c.body.endsWith('<!-- tofu-plan-run:12:1 -->\n')));
+  }
+});
+
+test('older attempt cannot replace a newer status from the same run', async () => {
+  const f = planStatusFixture();
+  await publishPlan(f, 'failure', '1');
+  await f.report({ WORKING_DIRECTORY: 'infra/github-org', AUTHORIZED: 'true', FAILURE_ATTEMPT: '', GITHUB_RUN_ATTEMPT: '2' });
+  const bodies = f.comments.map(c => c.body);
+  f.updates.length = 0;
+  await f.report({ WORKING_DIRECTORY: 'infra/github-org', AUTHORIZED: 'true', FAILURE_ATTEMPT: '1', GITHUB_RUN_ATTEMPT: '1' });
+  await publishPlan(f, 'success', '1');
+  assert.deepEqual(f.updates, []);
+  assert.deepEqual(f.comments.map(c => c.body), bodies);
 });
