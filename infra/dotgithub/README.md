@@ -58,6 +58,12 @@ for the isolation rationale.
 
 ## How to run
 
+The new `opentofu-seed.yml` workflow is an OIDC migration candidate for
+local recovery. Its default `verify` operation reads the recorded encrypted
+state and runs a live Plan without importing, uploading state, or changing
+the pointer. Keep using the existing `seed-state.yml` recovery route until
+OIDC verification passes and the new recovery route is explicitly adopted.
+
 ### Routine changes
 
 Edit the `.tf` files on a branch and open a PR. Credential-free validation
