@@ -137,7 +137,8 @@ test('local OIDC Seed and migration use only the state passphrase', () => {
   assert.deepEqual(declaredSecrets(operations.split('\njobs:')[0], true), [passphrase]);
   const routine = workflow('opentofu-repositories');
   assert.deepEqual(usedSecrets(routine), [passphrase]);
-  assert.deepEqual(mappedSecrets(routine), [passphrase]);
+  assert.deepEqual(mappedSecrets(routine.split('\njobs:')[1]), [passphrase]);
+  assert.deepEqual(declaredSecrets(routine.split('\njobs:')[0], true), [passphrase]);
 });
 
 for (const module of ['dotgithub', 'org']) {

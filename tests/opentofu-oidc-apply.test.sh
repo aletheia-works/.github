@@ -24,6 +24,7 @@ export PATH="$tmp/bin:$PATH"
 export GITHUB_REPOSITORY=aletheia-works/.github GITHUB_REF=refs/heads/main
 export GITHUB_WORKFLOW_REF="aletheia-works/.github/.github/workflows/$caller.yml@refs/heads/main"
 export APPLY_MODULE="$module"
+if [[ "$module" == paludarium ]]; then export CENTRAL_INITIAL=true; fi
 export GITHUB_EVENT_NAME=workflow_dispatch GH_TOKEN=synthetic-provider-token
 export RUNNER_TEMP="$tmp/runner" REQUIRE_NO_CHANGES=true CHECKPOINT_DISABLE=1 TF_IN_AUTOMATION=true
 TF_STATE_PASSPHRASE="$(printf 'a%.0s' {1..64})"
@@ -133,7 +134,7 @@ if [[ "$module" == paludarium ]]; then
   echo 'PASS: central first Apply cannot enable normal mode'
   # Now exercise the separately trusted routine entrypoint with the same
   # synthetic drift; it must reject first-proof mode and accept normal mode.
-  export GITHUB_WORKFLOW_REF=aletheia-works/.github/.github/workflows/opentofu-repositories.yml@refs/heads/main
+  export CENTRAL_INITIAL=false
   expect_fail bash "$script" prepare
   grep -Fq 'Routine central Apply requires normal mode' "$tmp/rejected.log"
 fi

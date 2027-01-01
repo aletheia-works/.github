@@ -1,7 +1,7 @@
 name: OpenTofu Operations
 
-# Initial cutover uses Seed; routine operations use the separate trusted
-# main-only repositories entrypoint.
+# Initial cutover and routine operations share the exact main-only Seed
+# federation entrypoint, with distinct events and operation guards.
 
 on:
   workflow_call:
@@ -61,14 +61,14 @@ jobs:
               process.env.GITHUB_WORKFLOW_REF === 'aletheia-works/.github/.github/workflows/opentofu-seed.yml@refs/heads/main' &&
               context.payload.inputs?.operation === 'apply-central' && context.payload.inputs?.module === process.env.MODULE;
             const routine = process.env.OPERATION === 'apply' &&
-              process.env.GITHUB_WORKFLOW_REF === 'aletheia-works/.github/.github/workflows/opentofu-repositories.yml@refs/heads/main' &&
+              process.env.GITHUB_WORKFLOW_REF === 'aletheia-works/.github/.github/workflows/opentofu-seed.yml@refs/heads/main' &&
               (context.eventName === 'push' || (context.eventName === 'workflow_dispatch' &&
                 context.payload.inputs?.operation === 'apply' && context.payload.inputs?.module === process.env.MODULE));
             if (!initial && !routine) {
               throw new Error('Unexpected central backup dispatch');
             }
             await github.rest.actions.createWorkflowDispatch({
-              ...context.repo, workflow_id: initial ? 'opentofu-seed.yml' : 'opentofu-repositories.yml', ref: 'main',
+              ...context.repo, workflow_id: 'opentofu-seed.yml', ref: 'main',
               inputs: { module: process.env.MODULE, operation: initial ? 'backup-central' : 'backup' },
             });
 

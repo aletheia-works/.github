@@ -1,6 +1,12 @@
-name: OpenTofu Seed (OIDC)
+name: OpenTofu Seed and Repositories (OIDC)
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'infra/repositories/**'
+  schedule:
+    - cron: '15 3 * * 1'
   workflow_dispatch:
     inputs:
       module:
@@ -9,9 +15,9 @@ on:
         options: [github-org, dotgithub, paludarium, formicarium, vivarium, coi-serviceworker]
         default: github-org
       operation:
-        description: Verify access without changing state, or import an existing resource
+        description: Verify, adopt, recover, apply or back up state
         type: choice
-        options: [verify, import, verify-source, adopt-source, apply-central, backup-central]
+        options: [verify, import, verify-source, adopt-source, apply-central, backup-central, apply, backup]
         default: verify
       import_address:
         description: Resource address (import only)
@@ -45,7 +51,7 @@ concurrency:
 
 jobs:
   seed:
-    if: github.repository == 'aletheia-works/.github' && github.ref == 'refs/heads/main' && (inputs.operation == 'verify' || inputs.operation == 'import')
+    if: github.repository == 'aletheia-works/.github' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && (inputs.operation == 'verify' || inputs.operation == 'import')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: production
@@ -255,7 +261,7 @@ jobs:
     if: >-
       github.repository == 'aletheia-works/.github' &&
       github.ref == 'refs/heads/main' &&
-      (inputs.operation == 'verify-source' || inputs.operation == 'adopt-source')
+      github.event_name == 'workflow_dispatch' && (inputs.operation == 'verify-source' || inputs.operation == 'adopt-source')
     permissions:
       contents: read
       actions: write
@@ -274,7 +280,8 @@ jobs:
 
   invalid-central-operation:
     if: >-
-      contains(fromJSON('["apply-central", "backup-central"]'), inputs.operation) &&
+      github.event_name == 'workflow_dispatch' &&
+      contains(fromJSON('["apply-central", "backup-central", "apply", "backup"]'), inputs.operation) &&
       (github.repository != 'aletheia-works/.github' || github.ref != 'refs/heads/main' ||
        github.run_attempt != 1 ||
        !contains(fromJSON('["paludarium", "formicarium", "vivarium", "coi-serviceworker"]'), inputs.module) ||
@@ -290,7 +297,7 @@ jobs:
 
   central-operations:
     if: >-
-      github.run_attempt == 1 &&
+      github.run_attempt == 1 && github.event_name == 'workflow_dispatch' &&
       github.repository == 'aletheia-works/.github' &&
       github.ref == 'refs/heads/main' &&
       contains(fromJSON('["paludarium", "formicarium", "vivarium", "coi-serviceworker"]'), inputs.module) &&
@@ -306,5 +313,25 @@ jobs:
     with:
       module: ${{ inputs.module }}
       operation: ${{ inputs.operation }}
+    secrets:
+      TF_STATE_PASSPHRASE: ${{ secrets.TF_STATE_PASSPHRASE }}
+
+
+  routine:
+    if: >-
+      github.repository == 'aletheia-works/.github' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'schedule' ||
+       github.event_name == 'workflow_dispatch' &&
+       contains(fromJSON('["apply", "backup"]'), inputs.operation) &&
+       contains(fromJSON('["paludarium", "formicarium", "vivarium", "coi-serviceworker"]'), inputs.module) &&
+       inputs.import_address == '' && inputs.import_id == '' && inputs.expected_recovery_source == '' &&
+       inputs.expected_source_run == '' && inputs.expected_state_sha256 == '')
+    permissions:
+      contents: read
+      actions: write
+      issues: write
+      id-token: write
+    uses: ./.github/workflows/opentofu-repositories.yml
     secrets:
       TF_STATE_PASSPHRASE: ${{ secrets.TF_STATE_PASSPHRASE }}
