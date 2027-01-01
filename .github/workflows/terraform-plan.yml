@@ -42,8 +42,9 @@ permissions: {}
 
 # Plan only reads the state, so it stays out of the group apply, seed
 # and backup share: GitHub keeps one pending run per group, and a plan
-# queued there would cancel an apply already waiting its turn. A newer
-# plan for the same PR supersedes the older one. If it encounters an
+# queued there would cancel an apply already waiting its turn. Local callers
+# serialize all attempts without cancellation; external callers retain
+# their existing newest-run cancellation behavior. If it encounters an
 # active or unresolved apply marker at its initial guard, it stops;
 # rerun the newest Plan for that module and current PR head once the
 # active apply has finished and its marker is cleared.
@@ -51,7 +52,7 @@ permissions: {}
 # read a queued run-ID value from before a completed apply. Re-run after
 # any overlapping apply finishes; the guard does not guarantee freshness.
 concurrency:
-  group: ${{ inputs.state_artifact_name }}-plan-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ inputs.state_artifact_name }}-plan-${{ github.repository == 'aletheia-works/.github' && github.run_id || github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -216,7 +217,7 @@ jobs:
               await github.rest.actions.listRepoVariables({ ...repo, per_page: 1 });
               return;
             }
-            throw new Error(`${name} indicates an unresolved apply (run ${runId}). If the run is still active, wait for it to finish and re-run this plan. Never clear a marker while an apply is active; if it remains afterward, disable and drain the module apply and backup callers before editing the marker or pointer. Follow the Interrupted apply section of the module README for owner reconciliation.`);
+            throw new Error(`${name} indicates an unresolved apply (run ${runId}). If the run is still active, wait for it to finish and rerun the latest Plan for this module and current head. Never clear a marker while an apply is active; if it remains afterward, disable and drain the module apply and backup callers before editing the marker or pointer. Follow the Interrupted apply section of the module README for owner reconciliation.`);
 
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -295,7 +296,7 @@ jobs:
           ARTIFACT: ${{ inputs.state_artifact_name }}
           MODULE_DIR: ${{ inputs.working_directory }}
         run: |
-          echo "::error::${VARIABLE} points at run ${RUN_ID}, but its ${ARTIFACT} artifact could not be downloaded. Refusing to continue with an empty state. Re-run this job if the download failed transiently; if the artifact is confirmed lost, disable and drain the module apply and backup callers before recovery imports; follow the module README, then rebuild the state of ${MODULE_DIR} by dispatching the Seed Terraform State workflow with start_from_empty_state=true and expected_recovery_source equal to the current run-id repository variable; disable both after the first import. Import every remaining resource in a fresh run."
+          echo "::error::${VARIABLE} points at run ${RUN_ID}, but its ${ARTIFACT} artifact could not be downloaded. Refusing to continue with an empty state. Rerun the latest Plan for this module and current head if the download failed transiently; if the artifact is confirmed lost, disable and drain the module apply and backup callers before recovery imports; follow the module README, then rebuild the state of ${MODULE_DIR} by dispatching the Seed Terraform State workflow with start_from_empty_state=true and expected_recovery_source equal to the current run-id repository variable; disable both after the first import. Import every remaining resource in a fresh run."
           exit 1
 
       - name: Tofu Init
@@ -420,8 +421,15 @@ jobs:
               throw new Error('Missing Plan caller or run ordering');
             }
             const runMarker = '<!-- tofu-plan-run:' + caller + ':' + runNumber + ':' + runAttempt + ' -->';
-            // Only the terminal footer is metadata; arbitrary Plan output is not.
-            const footer = c => c.body?.trimEnd().match(/(?:^|\n)<!-- tofu-plan:([^\s]+) -->(?:\n<!-- tofu-plan-failure:[^\n]+ -->)?(?:\n<!-- tofu-plan-run:([a-z0-9._-]+\.yml):([1-9][0-9]*):([1-9][0-9]*) -->)?$/);
+            // Match the module in the known heading and last metadata block,
+            // not arbitrary Plan output; tolerate appended notes and CRLF.
+            const footer = c => {
+              const body = c.body?.replace(/\r\n/g, '\n') ?? '';
+              const module = body.match(/^## (?:📋 OpenTofu Plan Result \(`(infra\/(?:github-org|dotgithub))`\)|OpenTofu Plan Result \((infra\/(?:github-org|dotgithub))\))\n/)?.slice(1).find(Boolean);
+              if (!module) return null;
+              return [...body.matchAll(/(?:^|\n)<!-- tofu-plan:([^\s]+) -->(?:\n<!-- tofu-plan-failure:[^\n]+ -->)?(?:\n<!-- tofu-plan-run:([a-z0-9._-]+\.yml):([1-9][0-9]*):([1-9][0-9]*) -->)?(?=\n|$)/g)]
+                .filter(match => match[1] === module).at(-1) ?? null;
+            };
             const newer = c => {
               const match = footer(c);
               return match?.[2] === caller && (BigInt(match[3]) > BigInt(runNumber) ||
@@ -534,8 +542,15 @@ jobs:
               throw new Error('Missing Plan caller or run ordering');
             }
             const runMarker = '<!-- tofu-plan-run:' + caller + ':' + runNumber + ':' + runAttempt + ' -->';
-            // Only the terminal footer is metadata; arbitrary Plan output is not.
-            const footer = c => c.body?.trimEnd().match(/(?:^|\n)<!-- tofu-plan:([^\s]+) -->(?:\n<!-- tofu-plan-failure:[^\n]+ -->)?(?:\n<!-- tofu-plan-run:([a-z0-9._-]+\.yml):([1-9][0-9]*):([1-9][0-9]*) -->)?$/);
+            // Match the module in the known heading and last metadata block,
+            // not arbitrary Plan output; tolerate appended notes and CRLF.
+            const footer = c => {
+              const body = c.body?.replace(/\r\n/g, '\n') ?? '';
+              const module = body.match(/^## (?:📋 OpenTofu Plan Result \(`(infra\/(?:github-org|dotgithub))`\)|OpenTofu Plan Result \((infra\/(?:github-org|dotgithub))\))\n/)?.slice(1).find(Boolean);
+              if (!module) return null;
+              return [...body.matchAll(/(?:^|\n)<!-- tofu-plan:([^\s]+) -->(?:\n<!-- tofu-plan-failure:[^\n]+ -->)?(?:\n<!-- tofu-plan-run:([a-z0-9._-]+\.yml):([1-9][0-9]*):([1-9][0-9]*) -->)?(?=\n|$)/g)]
+                .filter(match => match[1] === module).at(-1) ?? null;
+            };
             const newer = c => {
               const match = footer(c);
               return match?.[2] === caller && (BigInt(match[3]) > BigInt(runNumber) ||
@@ -555,7 +570,7 @@ jobs:
             if (matches.some(newer)) { core.notice('Skipping publication for an older Plan run'); return; }
             const publishedFailure = failureMarker && marker + '\n' + failureMarker + '\n<!-- tofu-plan-run:' + caller + ':' + runNumber + ':' + attempt + ' -->';
             const previous = matches.filter(c =>
-              !(process.env.AUTHORIZED === 'true' && publishedFailure && c.body.trimEnd().endsWith(publishedFailure)));
+              !(process.env.AUTHORIZED === 'true' && publishedFailure && footer(c)?.[0].trim() === publishedFailure));
             if (previous.length === 0) {
               core.notice('No prior Plan comment to invalidate.');
               return;

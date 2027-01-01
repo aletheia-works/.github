@@ -20,6 +20,10 @@ on:
       - '.github/scripts/opentofu-oidc-apply.sh'
       - '.github/scripts/opentofu-oidc-variables.cjs'
 
+concurrency:
+  group: dotgithub-local-plan-${{ github.event.pull_request.number }}
+  queue: max
+
 permissions:
   contents: read
   pull-requests: write

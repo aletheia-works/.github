@@ -952,10 +952,12 @@ test('Plan retargeting and bot-authored PRs keep the local authorization boundar
     const caller = workflow(name);
     assert.match(caller, /branches: \[main\]/);
     assert.match(caller, /types: \[opened, synchronize, reopened, edited\]/);
+    assert.match(caller, /concurrency:\n  group: (?:org|dotgithub)-local-plan-\$\{\{ github\.event\.pull_request\.number \}\}\n  queue: max\n/);
   }
   assert.match(stepBlock(plan, 'Skip bot-authored local PR'), /github\.repository == 'aletheia-works\/\.github' && github\.event\.pull_request\.user\.type == 'Bot'/);
   assert.match(plan, /timeout-minutes: \$\{\{ github\.repository == 'aletheia-works\/\.github' && 5 \|\| 360 \}\}/);
   assert.match(stepBlock(plan, 'Authorize signed owner head'), /user.type != 'Bot'/);
+  assert.match(plan, /group: .*github\.repository == 'aletheia-works\/\.github' && github\.run_id \|\| github\.event\.pull_request\.number \|\| github\.ref/);
   assert.match(plan, /steps\.owner\.outputs\.allowed \|\| steps\.bot\.outputs\.allowed/);
   assert.match(plan, /timeout-minutes: \$\{\{ github\.repository == 'aletheia-works\/\.github' && 15 \|\| 360 \}\}/);
 });
@@ -971,10 +973,10 @@ function planStatusFixture() {
   const updates = [];
   const publication = {};
   const comments = [
-    { id: 1, user: { login: 'github-actions[bot]' }, body: 'Ready to apply\n<!-- tofu-plan:infra/github-org -->' },
-    { id: 2, user: { login: 'github-actions[bot]' }, body: 'Ready to apply\n<!-- tofu-plan:infra/dotgithub -->' },
-    { id: 3, user: { login: 'someone' }, body: 'Ready to apply\n<!-- tofu-plan:infra/github-org -->' },
-    { id: 4, user: { login: 'github-actions[bot]' }, body: 'old duplicate\n<!-- tofu-plan:infra/github-org -->' },
+    { id: 1, user: { login: 'github-actions[bot]' }, body: '## OpenTofu Plan Result (infra/github-org)\nReady to apply\n<!-- tofu-plan:infra/github-org -->' },
+    { id: 2, user: { login: 'github-actions[bot]' }, body: '## OpenTofu Plan Result (infra/dotgithub)\nReady to apply\n<!-- tofu-plan:infra/dotgithub -->' },
+    { id: 3, user: { login: 'someone' }, body: '## OpenTofu Plan Result (infra/github-org)\nReady to apply\n<!-- tofu-plan:infra/github-org -->' },
+    { id: 4, user: { login: 'github-actions[bot]' }, body: '## OpenTofu Plan Result (infra/github-org)\nold duplicate\n<!-- tofu-plan:infra/github-org -->' },
   ];
   f.api.rest.issues = {
     listComments: async () => {},
@@ -1068,7 +1070,7 @@ test('failed Plan diagnostics survive the final failure and unavailable reporter
     assert.ok(current.every(c => c.body.includes('synthetic Plan diagnostics')));
     if (!firstPlan) {
       // A duplicate from an earlier run must still be invalidated.
-      f.comments.push({ id: 6, user: { login: 'github-actions[bot]' }, body: 'old result\n<!-- tofu-plan:infra/github-org -->' });
+      f.comments.push({ id: 6, user: { login: 'github-actions[bot]' }, body: '## OpenTofu Plan Result (infra/github-org)\nold result\n<!-- tofu-plan:infra/github-org -->' });
     }
     f.updates.length = 0;
     await f.report({ WORKING_DIRECTORY: 'infra/github-org', AUTHORIZED: 'true' });
@@ -1167,7 +1169,7 @@ test('older attempt cannot replace a newer status from the same run', async () =
 
 test('module comparison uses the terminal footer rather than marker-like Plan output', async () => {
   const f = planStatusFixture();
-  const otherBody = 'Output with marker\n<!-- tofu-plan:infra/github-org -->\nend of output\n<!-- tofu-plan:infra/dotgithub -->\n<!-- tofu-plan-run:dotgithub-terraform-plan.yml:999:1 -->';
+  const otherBody = '## OpenTofu Plan Result (infra/dotgithub)\nOutput with marker\n<!-- tofu-plan:infra/github-org -->\nend of output\n<!-- tofu-plan:infra/dotgithub -->\n<!-- tofu-plan-run:dotgithub-terraform-plan.yml:999:1 -->';
   f.comments[1].body = otherBody;
   await publishPlan(f, 'success');
   assert.deepEqual(f.updates.map(c => c.comment_id), [1, 4]);
@@ -1204,5 +1206,23 @@ test('run ordering is numeric, compares attempts only within a run, and is scope
   // A replacement caller's independent run sequence is not comparable.
   for (const c of [f.comments[0], f.comments[3]]) c.body = c.body.replace('org-terraform-plan.yml:12:10', 'retired-plan.yml:999:99');
   await publishPlan(f, 'success', '1', '1');
+  assert.deepEqual(f.updates.map(c => c.comment_id), [1, 4]);
+  for (const c of [f.comments[0], f.comments[3]]) c.body = c.body.replace('org-terraform-plan.yml:1:1', 'retired-plan.yml:999:99');
+  f.updates.length = 0;
+  await f.report({ WORKING_DIRECTORY: 'infra/github-org', AUTHORIZED: 'false', GITHUB_RUN_NUMBER: '2' });
+  assert.deepEqual(f.updates.map(c => c.comment_id), [1, 4]);
+});
+
+test('edited and CRLF Plan comments remain identifiable without trusting output markers', async () => {
+  const f = planStatusFixture();
+  await publishPlan(f);
+  for (const c of [f.comments[0], f.comments[3]]) c.body = (c.body.trimEnd() + '\nOwner note').replace(/\n/g, '\r\n');
+  f.updates.length = 0;
+  await f.report({ WORKING_DIRECTORY: 'infra/github-org', AUTHORIZED: 'true' });
+  assert.deepEqual(f.updates, []);
+  await f.report({ WORKING_DIRECTORY: 'infra/github-org', AUTHORIZED: 'false', GITHUB_RUN_NUMBER: '11' });
+  assert.deepEqual(f.updates.map(c => c.comment_id), [1, 4]);
+  f.updates.length = 0;
+  await publishPlan(f, 'success', '1', '12');
   assert.deepEqual(f.updates.map(c => c.comment_id), [1, 4]);
 });
