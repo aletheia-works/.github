@@ -15,9 +15,9 @@ on:
         options: [github-org, dotgithub, paludarium, formicarium, vivarium, coi-serviceworker]
         default: github-org
       operation:
-        description: Verify, adopt, recover, apply or back up state
+        description: Verify, adopt, recover, apply, back up state or probe GHQR
         type: choice
-        options: [verify, import, verify-source, adopt-source, apply-central, backup-central, apply, backup]
+        options: [verify, import, verify-source, adopt-source, apply-central, backup-central, apply, backup, ghqr-probe]
         default: verify
       import_address:
         description: Resource address (import only)
@@ -335,3 +335,81 @@ jobs:
     uses: ./.github/workflows/opentofu-repositories.yml
     secrets:
       TF_STATE_PASSPHRASE: ${{ secrets.TF_STATE_PASSPHRASE }}
+
+  ghqr-probe:
+    if: >-
+      github.repository == 'aletheia-works/.github' &&
+      github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_dispatch' &&
+      github.run_attempt == 1 &&
+      inputs.operation == 'ghqr-probe' && inputs.module == 'github-org' &&
+      inputs.import_address == '' && inputs.import_id == '' &&
+      inputs.expected_recovery_source == '' &&
+      inputs.expected_source_run == '' && inputs.expected_state_sha256 == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: /tmp/ghqr
+    steps:
+      - name: Prepare working directory
+        working-directory: /tmp
+        run: mkdir -p ghqr
+
+      # Install exactly the same reviewed binary as the weekly PAT scan.
+      - name: Install ghqr
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          version='v.0.7.1'
+          archive='ghqr-linux-amd64.zip'
+          sha256='818cfabdbfaa325ce4e08e6e101ead4d711485f61f4bf5a65cf6302302039102'
+          gh release download "$version" --repo microsoft/ghqr --pattern "$archive"
+          printf '%s  %s\n' "$sha256" "$archive" | sha256sum -c -
+          unzip -p "$archive" bin/linux_amd64/ghqr > ghqr
+          chmod +x ghqr
+          ./ghqr --version
+
+      - name: Mint read-only OIDC scan token
+        id: scan_token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.BOT_CLIENT_ID }}
+          # GHQR intentionally scans every installed repository, including future ones.
+          # All explicitly requested permissions below are read-only.
+          # arbitre ignore=github-app
+          owner: aletheia-works
+          permission-actions: read
+          permission-administration: read
+          permission-contents: read
+          permission-issues: read
+          permission-members: read
+          permission-organization-administration: read
+          permission-organization-custom-org-roles: read
+          permission-pages: read
+          permission-pull-requests: read
+
+      - name: Run OIDC probe (no PAT fallback)
+        env:
+          GITHUB_TOKEN: ${{ steps.scan_token.outputs.token }}
+        run: |
+          set -euo pipefail
+          test -n "$GITHUB_TOKEN"
+          STAMP="$(date -u +'%Y%m%d')"
+          ./ghqr scan -o aletheia-works -n "aletheia-works_${STAMP}"
+          ls -la "aletheia-works_${STAMP}".*
+
+      - name: Upload isolated probe reports
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ghqr-oidc-probe-report
+          path: |
+            /tmp/ghqr/aletheia-works_*.xlsx
+            /tmp/ghqr/aletheia-works_*.json
+            /tmp/ghqr/aletheia-works_*.md
+          retention-days: 90
+          if-no-files-found: error
