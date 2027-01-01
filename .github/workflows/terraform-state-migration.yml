@@ -9,6 +9,15 @@ on:
       operation:
         required: true
         type: string
+      import_address:
+        type: string
+        default: ''
+      import_id:
+        type: string
+        default: ''
+      expected_recovery_source:
+        type: string
+        default: ''
       expected_source_run:
         type: string
         default: ''
@@ -43,6 +52,9 @@ jobs:
         env:
           SOURCE_REPOSITORY: ${{ inputs.repository }}
           OPERATION: ${{ inputs.operation }}
+          IMPORT_ADDRESS: ${{ inputs.import_address }}
+          IMPORT_ID: ${{ inputs.import_id }}
+          EXPECTED_RECOVERY_SOURCE: ${{ inputs.expected_recovery_source }}
           EXPECTED_SOURCE_RUN: ${{ inputs.expected_source_run }}
           EXPECTED_STATE_SHA256: ${{ inputs.expected_state_sha256 }}
         with:
@@ -89,15 +101,13 @@ jobs:
 
       - name: Mint source provider and artifact read token
         id: provider
-        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          CLIENT_ID: ${{ vars.BOT_CLIENT_ID }}
+          SOURCE_REPOSITORY: ${{ inputs.repository }}
         with:
-          client-id: ${{ vars.BOT_CLIENT_ID }}
-          owner: aletheia-works
-          repositories: ${{ inputs.repository }}
-          permission-administration: write
-          permission-actions: read
-          permission-issues: read
-          permission-contents: read
+          script: |
+            await require('./.github/scripts/opentofu-oidc-variables.cjs').mintRepositoryProviderToken({core, env: process.env, fetch, repository: process.env.SOURCE_REPOSITORY, access: 'read'});
 
       - name: Verify source configuration and artifact
         id: artifact
@@ -219,22 +229,6 @@ jobs:
           overwrite: false
           if-no-files-found: error
 
-      - name: Recheck source after upload
-        if: inputs.operation == 'adopt-source'
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        env:
-          SOURCE_REPOSITORY: ${{ inputs.repository }}
-          VARIABLES_TOKEN: ${{ steps.source_vars.outputs.token }}
-          EXPECTED_RUN_ID: ${{ steps.source.outputs.run_id }}
-          OPERATION: ${{ inputs.operation }}
-        with:
-          github-token: ${{ steps.provider.outputs.token }}
-          script: |
-            await require('./.github/scripts/opentofu-oidc-variables.cjs').readMigrationPointer({core, env: process.env, fetch, requireExpected: true});
-            const migration = require('./.github/scripts/opentofu-state-migration.cjs');
-            await migration.verifySource({github, core, env: process.env});
-            await migration.drained({github, env: process.env});
-
       - name: Require unchanged main after upload
         if: inputs.operation == 'adopt-source'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
@@ -249,6 +243,22 @@ jobs:
           github-token: ${{ steps.members.outputs.token }}
           script: |
             await require('./.github/scripts/opentofu-oidc-seed.cjs').owner({github, context});
+
+      - name: Recheck source after upload
+        if: inputs.operation == 'adopt-source'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          SOURCE_REPOSITORY: ${{ inputs.repository }}
+          VARIABLES_TOKEN: ${{ steps.source_vars.outputs.token }}
+          EXPECTED_RUN_ID: ${{ steps.source.outputs.run_id }}
+          OPERATION: ${{ inputs.operation }}
+        with:
+          github-token: ${{ steps.provider.outputs.token }}
+          script: |
+            const migration = require('./.github/scripts/opentofu-state-migration.cjs');
+            await migration.verifySource({github, core, env: process.env});
+            await migration.drained({github, env: process.env});
+            await require('./.github/scripts/opentofu-oidc-variables.cjs').readMigrationPointer({core, env: process.env, fetch, requireExpected: true});
 
       - name: Publish new central state pointer
         if: inputs.operation == 'adopt-source'
@@ -278,3 +288,12 @@ jobs:
         with:
           script: |
             await require('./.github/scripts/opentofu-oidc-variables.cjs').revokeVariablesToken({core, token: process.env.VARIABLES_TOKEN, fetch});
+
+      - name: Revoke source provider token
+        if: always() && steps.provider.outputs.token != ''
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          PROVIDER_TOKEN: ${{ steps.provider.outputs.token }}
+        with:
+          script: |
+            await require('./.github/scripts/opentofu-oidc-variables.cjs').revokeVariablesToken({core, token: process.env.PROVIDER_TOKEN, fetch});

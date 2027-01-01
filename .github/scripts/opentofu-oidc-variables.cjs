@@ -48,6 +48,24 @@ async function mintVariablesToken({ core, env, fetch, access = 'write', reposito
   if (repository !== '.github' && (!sourceRepositories.includes(repository) || access !== 'read')) {
     throw new Error('Only read access to a known migration source repository is allowed');
   }
+  const token = await mintScopedRepositoryToken({ core, env, fetch, repository, permissions: { actions_variables: access } });
+  core.info('PASS: token restricted to ' + repository + ' and Variables ' + access);
+  return token;
+}
+
+async function mintRepositoryProviderToken({ core, env, fetch, repository, access = 'read' }) {
+  if (!['paludarium', 'formicarium', 'vivarium', 'coi-serviceworker'].includes(repository) || !['read', 'write'].includes(access)) {
+    throw new Error('Invalid repository provider scope');
+  }
+  const permissions = { administration: 'write', actions: 'read', contents: 'read', issues: access };
+  if (repository !== 'coi-serviceworker') permissions.pages = access;
+  if (repository === 'formicarium') permissions.actions_variables = access;
+  const token = await mintScopedRepositoryToken({ core, env, fetch, repository, permissions });
+  core.info('PASS: repository provider token restricted to ' + repository + ' and required permissions');
+  return token;
+}
+
+async function mintScopedRepositoryToken({ core, env, fetch, repository, permissions }) {
   if (!env.CLIENT_ID) throw new Error('Missing App client ID');
   const query = '?client_id=' + encodeURIComponent(env.CLIENT_ID);
   let oidc;
@@ -63,7 +81,7 @@ async function mintVariablesToken({ core, env, fetch, access = 'write', reposito
       installation.account?.login !== 'aletheia-works') throw new Error('Unexpected app installation');
   const { data: issued } = await request(fetch, 'POST', '/app/installations/' + installation.id + '/access_tokens' + query, oidc, [201], {
     repositories: [repository],
-    permissions: { actions_variables: access },
+    permissions,
   });
   const token = issued?.token;
   if (typeof token !== 'string' || !token) throw new Error('Missing installation token');
@@ -71,9 +89,10 @@ async function mintVariablesToken({ core, env, fetch, access = 'write', reposito
   // Export immediately so the separate always-run cleanup can revoke even
   // when validation below fails. Never export an unmasked credential.
   core.setOutput('token', token);
-  if (issued.permissions?.actions_variables !== access ||
+  if (!issued.permissions ||
+      Object.entries(permissions).some(([key, value]) => issued.permissions[key] !== value) ||
       Object.entries(issued.permissions).some(([key, value]) =>
-        key !== 'actions_variables' && !(key === 'metadata' && value === 'read'))) {
+        !Object.hasOwn(permissions, key) && !(key === 'metadata' && value === 'read'))) {
     throw new Error('Unexpected installation token permissions; refusing to write');
   }
   const { data: repos } = await request(fetch, 'GET', '/installation/repositories?per_page=100', token, [200]);
@@ -81,7 +100,6 @@ async function mintVariablesToken({ core, env, fetch, access = 'write', reposito
       repos.repositories[0].full_name !== 'aletheia-works/' + repository) {
     throw new Error('Unexpected installation token repository scope; refusing to write');
   }
-  core.info('PASS: token restricted to ' + repository + ' and Variables ' + access);
   return token;
 }
 
@@ -187,4 +205,4 @@ async function cleanup({ core, context, env, fetch }) {
   }
 }
 
-module.exports = { mint, probe, cleanup, mintVariablesToken, revokeVariablesToken, readPlanPointer, readMigrationPointer };
+module.exports = { mint, probe, cleanup, mintVariablesToken, mintRepositoryProviderToken, revokeVariablesToken, readPlanPointer, readMigrationPointer };

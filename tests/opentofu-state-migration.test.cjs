@@ -36,7 +36,9 @@ test('migration only accepts a known source and fresh trusted main; adopt requir
   f.env.OPERATION = 'adopt-source';
   assert.throws(() => validate(f.args), /exact verified/);
   Object.assign(f.env, { EXPECTED_SOURCE_RUN: '42', EXPECTED_STATE_SHA256: 'a'.repeat(64) });
-  assert.throws(() => validate(f.args), /Central state operations must be deployed/);
+  assert.throws(() => validate({ ...f.args, operationsReady: false }), /Central state operations must be deployed/);
+  validate({ ...f.args, operationsReady: true });
+  assert.throws(() => validate({ ...f.args, operationsReady: true, env: { ...f.env, IMPORT_ADDRESS: 'unexpected' } }), /does not accept/);
 });
 
 test('only a successful main state artifact is selectable; adoption requires disabled drained writers', async () => {
@@ -77,12 +79,18 @@ test('source pointer is read-only and must remain current with no pending Apply 
   await assert.rejects(readMigrationPointer({ core, env: { ...env, SOURCE_REPOSITORY: 'other' }, fetch }), /Unexpected/);
 });
 
-test('migration compares all current configuration files and exact effective caller inputs', async () => {
+test('migration compares all current configuration files and exact effective caller inputs', async (t) => {
   const fs = require('node:fs');
   const path = require('node:path');
   const { verifySource } = require('../.github/scripts/opentofu-state-migration.cjs');
-  const root = path.resolve(__dirname, '..');
-  const directory = path.join(root, 'infra/repositories/vivarium');
+  const checkout = path.resolve(__dirname, '..');
+  const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'migration-config-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const relative = 'infra/repositories/vivarium';
+  const directory = path.join(root, relative);
+  fs.mkdirSync(directory, { recursive: true });
+  const tracked = require('node:child_process').execFileSync('git', ['ls-files', relative], { cwd: checkout, encoding: 'utf8' }).trim().split(/\r?\n/);
+  for (const file of tracked) fs.copyFileSync(path.join(checkout, file), path.join(root, file));
   const config = fs.readdirSync(directory).filter(name => name.endsWith('.tf') || name === '.terraform.lock.hcl');
   const caller = { 'terraform-plan.yml': 'd0a8dc1fd8b47bacf5566951cf72738a90f73496',
     'terraform-apply.yml': '6c6d47a75d455891dbeff95a216d955c6fa4186b',
@@ -92,7 +100,7 @@ test('migration compares all current configuration files and exact effective cal
     git: { getRef: async () => ({ data: { object: { sha: 'a'.repeat(40) } } }) },
     repos: { getContent: async ({ path: p, ref }) => {
       assert.equal(ref, 'a'.repeat(40));
-      if (p === 'infra/github') return { data: [...config, ...(extra ? ['unexpected.tf'] : [])].map(name => ({ name, type: 'file', sha: name })) };
+      if (p === 'infra/github') return { data: [...config, ...(extra ? ['unexpected.tofu'] : [])].map(name => ({ name, type: 'file', sha: name })) };
       const name = p.split('/').at(-1);
       if (p.startsWith('.github/workflows/')) return { data: { sha: callerMismatch ? 'wrong' : caller[name] } };
       return { data: { sha: name, encoding: 'base64', content: mismatch ? Buffer.from('different').toString('base64') : fs.readFileSync(path.join(directory, name)).toString('base64') } };

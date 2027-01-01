@@ -84,9 +84,12 @@ test('Import publication checks live state and only advances the matching pointe
 
 test('read-only verify cannot enter the writer group or execute import publication', () => {
   const wf = require('node:fs').readFileSync(require('node:path').join(__dirname, '../.github/workflows/opentofu-seed.yml'), 'utf8').replace(/\r\n/g, '\n');
-  assert.match(wf, /inputs\.operation == 'verify' && format\('opentofu-seed-verify-\{0\}', inputs\.module\)/);
-  assert.match(wf, /inputs\.operation == 'verify-source' && format\('opentofu-migration-verify-\{0\}', inputs\.module\)/);
-  assert.match(wf, /inputs\.operation == 'adopt-source' && format\('terraform-state-\{0\}', inputs\.module\)/);
+  const group = wf.slice(wf.indexOf('concurrency:'), wf.indexOf('jobs:'));
+  assert.match(group, /inputs\.operation == 'import' && inputs\.module == 'github-org' && 'terraform-state'/);
+  assert.match(group, /inputs\.operation == 'import' && inputs\.module == 'dotgithub' && 'terraform-state-dotgithub'/);
+  assert.match(group, /inputs\.operation == 'adopt-source' && contains\(fromJSON\('\["paludarium","formicarium","vivarium","coi-serviceworker"\]'\), inputs\.module\) && format\('terraform-state-\{0\}', inputs\.module\)/);
+  assert.match(group, /\|\|\s+format\('opentofu-seed-dispatch-\{0\}', github\.run_id\)/);
+  assert.doesNotMatch(group, /inputs\.operation == 'verify(?:-source)?'/);
   assert.match(wf, /ACCESS: \$\{\{ inputs\.operation == 'verify' && 'read' \|\| 'write' \}\}/);
   for (const step of ['Import existing resource', 'Upload encrypted imported state', 'Publish imported state pointer']) {
     const block = wf.slice(wf.indexOf('name: ' + step));

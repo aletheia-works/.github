@@ -34,7 +34,11 @@ permissions: {}
 # Only imports share the existing state-writer group. Read-only verification
 # must never cancel a waiting Apply or backup.
 concurrency:
-  group: ${{ inputs.operation == 'verify-source' && format('opentofu-migration-verify-{0}', inputs.module) || inputs.operation == 'adopt-source' && format('terraform-state-{0}', inputs.module) || inputs.operation == 'verify' && format('opentofu-seed-verify-{0}', inputs.module) || (inputs.module == 'github-org' && 'terraform-state' || 'terraform-state-dotgithub') }}
+  group: >-
+    ${{ inputs.operation == 'import' && inputs.module == 'github-org' && 'terraform-state' ||
+        inputs.operation == 'import' && inputs.module == 'dotgithub' && 'terraform-state-dotgithub' ||
+        inputs.operation == 'adopt-source' && contains(fromJSON('["paludarium","formicarium","vivarium","coi-serviceworker"]'), inputs.module) && format('terraform-state-{0}', inputs.module) ||
+        format('opentofu-seed-dispatch-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:
@@ -249,8 +253,7 @@ jobs:
     if: >-
       github.repository == 'aletheia-works/.github' &&
       github.ref == 'refs/heads/main' &&
-      (inputs.operation == 'verify-source' || inputs.operation == 'adopt-source') &&
-      inputs.import_address == '' && inputs.import_id == '' && inputs.expected_recovery_source == ''
+      (inputs.operation == 'verify-source' || inputs.operation == 'adopt-source')
     permissions:
       contents: read
       actions: write
@@ -259,6 +262,9 @@ jobs:
     with:
       repository: ${{ inputs.module }}
       operation: ${{ inputs.operation }}
+      import_address: ${{ inputs.import_address }}
+      import_id: ${{ inputs.import_id }}
+      expected_recovery_source: ${{ inputs.expected_recovery_source }}
       expected_source_run: ${{ inputs.expected_source_run }}
       expected_state_sha256: ${{ inputs.expected_state_sha256 }}
     secrets:

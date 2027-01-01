@@ -34,8 +34,11 @@ state files belong in this directory.
    only if none exists. Never import or apply as part of transfer.
 5. Verify the central Plan and first Apply/Backup for that repository before
    retiring its legacy workflow files. Retain the original encrypted
-   artifacts and pointer; never resume old writers while central writers
-   are active.
+   artifacts and pointer until their existing retention expires (90 days).
+   Verify the central scheduled backups before expiry. Never resume old
+   writers while central writers are active or restore stale source state
+   after a central Apply. If adoption reports a pointer readback failure,
+   inspect the central pointer and artifact before retrying.
 
 Shared modules can follow after the unchanged roots are safely transferred.
 Any resource address moves must be reviewed and preserve the live objects.

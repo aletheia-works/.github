@@ -39,7 +39,7 @@ function target(repository) {
   };
 }
 
-function validate({ context, core, env }) {
+function validate({ context, core, env, operationsReady = fs.existsSync('.github/workflows/opentofu-operations.yml') }) {
   if (context.repo.owner + '/' + context.repo.repo !== repoName ||
       context.ref !== 'refs/heads/main' || context.eventName !== 'workflow_dispatch' ||
       env.GITHUB_WORKFLOW_REF !== repoName + '/.github/workflows/opentofu-seed.yml@refs/heads/main' ||
@@ -50,7 +50,7 @@ function validate({ context, core, env }) {
     if (!validRun.test(env.EXPECTED_SOURCE_RUN ?? '') || !validSha.test(env.EXPECTED_STATE_SHA256 ?? '')) {
       throw new Error('Adoption requires the exact verified source run and state hash.');
     }
-    if (!fs.existsSync('.github/workflows/opentofu-operations.yml')) {
+    if (!operationsReady) {
       throw new Error('Central state operations must be deployed before adoption.');
     }
   } else if (env.EXPECTED_SOURCE_RUN || env.EXPECTED_STATE_SHA256) {
@@ -60,7 +60,7 @@ function validate({ context, core, env }) {
   for (const key of ['directory', 'pointer', 'artifact']) core.setOutput(key, t[key]);
 }
 
-const isConfig = name => /\.tf(?:\.json)?$|^\.terraform\.lock\.hcl$|\.tfvars(?:\.json)?$/.test(name);
+const isConfig = name => /\.(?:tf|tofu)(?:\.json)?$|^\.terraform\.lock\.hcl$|\.tfvars(?:\.json)?$/.test(name);
 const canonical = bytes => bytes.toString('utf8').replace(/\r\n/g, '\n').trimEnd();
 
 async function verifySource({ github, core, env, root = process.cwd() }) {
