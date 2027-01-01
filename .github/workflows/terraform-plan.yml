@@ -45,7 +45,8 @@ permissions: {}
 # queued there would cancel an apply already waiting its turn. A newer
 # plan for the same PR supersedes the older one. If it encounters an
 # active or unresolved apply marker at its initial guard, it stops;
-# retry once the active apply has finished and its marker is cleared.
+# rerun the newest Plan for that module and current PR head once the
+# active apply has finished and its marker is cleared.
 # A plan can still overlap an apply before its marker is created or
 # read a queued run-ID value from before a completed apply. Re-run after
 # any overlapping apply finishes; the guard does not guarantee freshness.
@@ -414,14 +415,17 @@ jobs:
             const marker = `<!-- tofu-plan:${workingDir} -->`;
             const runNumber = process.env.GITHUB_RUN_NUMBER;
             const runAttempt = process.env.GITHUB_RUN_ATTEMPT;
-            if (local && (!/^[1-9][0-9]*$/.test(runNumber ?? '') || !/^[1-9][0-9]*$/.test(runAttempt ?? ''))) {
-              throw new Error('Missing Plan run ordering');
+            const caller = process.env.GITHUB_WORKFLOW_REF?.match(/^aletheia-works\/\.github\/\.github\/workflows\/([a-z0-9._-]+\.yml)@refs\/heads\/main$/)?.[1];
+            if (local && (!caller || !/^[1-9][0-9]*$/.test(runNumber ?? '') || !/^[1-9][0-9]*$/.test(runAttempt ?? ''))) {
+              throw new Error('Missing Plan caller or run ordering');
             }
-            const runMarker = '<!-- tofu-plan-run:' + runNumber + ':' + runAttempt + ' -->';
+            const runMarker = '<!-- tofu-plan-run:' + caller + ':' + runNumber + ':' + runAttempt + ' -->';
+            // Only the terminal footer is metadata; arbitrary Plan output is not.
+            const footer = c => c.body?.trimEnd().match(/(?:^|\n)<!-- tofu-plan:([^\s]+) -->(?:\n<!-- tofu-plan-failure:[^\n]+ -->)?(?:\n<!-- tofu-plan-run:([a-z0-9._-]+\.yml):([1-9][0-9]*):([1-9][0-9]*) -->)?$/);
             const newer = c => {
-              const match = c.body?.trimEnd().match(/\n<!-- tofu-plan-run:([1-9][0-9]*):([1-9][0-9]*) -->$/);
-              return match && (BigInt(match[1]) > BigInt(runNumber) ||
-                (match[1] === runNumber && BigInt(match[2]) > BigInt(runAttempt)));
+              const match = footer(c);
+              return match?.[2] === caller && (BigInt(match[3]) > BigInt(runNumber) ||
+                (match[3] === runNumber && BigInt(match[4]) > BigInt(runAttempt)));
             };
             // Preserve a failed Plan posted by this exact run attempt. Earlier
             // results (including a rerun of the same head) remain invalidatable.
@@ -459,9 +463,12 @@ jobs:
               ? await github.paginate(github.rest.issues.listComments, { ...params, per_page: 100 })
               : (await github.rest.issues.listComments(params)).data;
             const matches = comments.filter(c =>
-              (local ? c.user?.login === 'github-actions[bot]' : c.user.type === 'Bot') && c.body.includes(marker)
+              local ? c.user?.login === 'github-actions[bot]' && footer(c)?.[1] === workingDir
+                : c.user.type === 'Bot' && c.body.includes(marker)
             );
-            if (local && matches.some(newer)) { core.notice('Skipping publication for an older Plan run'); return; }
+            if (local && matches.some(newer)) {
+              throw new Error('This Plan run was superseded; rerun the newest Plan workflow for this module and current head to refresh the PR result.');
+            }
             const botComments = local ? matches : matches.slice(0, 1);
 
             if (!(await current())) { core.notice('Skipping publication for a superseded PR head'); return; }
@@ -522,14 +529,17 @@ jobs:
             const marker = '<!-- tofu-plan:' + module + ' -->';
             const runNumber = process.env.GITHUB_RUN_NUMBER;
             const runAttempt = process.env.GITHUB_RUN_ATTEMPT;
-            if ((!/^[1-9][0-9]*$/.test(runNumber ?? '') || !/^[1-9][0-9]*$/.test(runAttempt ?? ''))) {
-              throw new Error('Missing Plan run ordering');
+            const caller = process.env.GITHUB_WORKFLOW_REF?.match(/^aletheia-works\/\.github\/\.github\/workflows\/([a-z0-9._-]+\.yml)@refs\/heads\/main$/)?.[1];
+            if ((!caller || !/^[1-9][0-9]*$/.test(runNumber ?? '') || !/^[1-9][0-9]*$/.test(runAttempt ?? ''))) {
+              throw new Error('Missing Plan caller or run ordering');
             }
-            const runMarker = '<!-- tofu-plan-run:' + runNumber + ':' + runAttempt + ' -->';
+            const runMarker = '<!-- tofu-plan-run:' + caller + ':' + runNumber + ':' + runAttempt + ' -->';
+            // Only the terminal footer is metadata; arbitrary Plan output is not.
+            const footer = c => c.body?.trimEnd().match(/(?:^|\n)<!-- tofu-plan:([^\s]+) -->(?:\n<!-- tofu-plan-failure:[^\n]+ -->)?(?:\n<!-- tofu-plan-run:([a-z0-9._-]+\.yml):([1-9][0-9]*):([1-9][0-9]*) -->)?$/);
             const newer = c => {
-              const match = c.body?.trimEnd().match(/\n<!-- tofu-plan-run:([1-9][0-9]*):([1-9][0-9]*) -->$/);
-              return match && (BigInt(match[1]) > BigInt(runNumber) ||
-                (match[1] === runNumber && BigInt(match[2]) > BigInt(runAttempt)));
+              const match = footer(c);
+              return match?.[2] === caller && (BigInt(match[3]) > BigInt(runNumber) ||
+                (match[3] === runNumber && BigInt(match[4]) > BigInt(runAttempt)));
             };
             const comments = await github.paginate(github.rest.issues.listComments, {
               ...context.repo, issue_number: event.number, per_page: 100,
@@ -541,9 +551,9 @@ jobs:
             const failureMarker = /^[1-9][0-9]*$/.test(attempt ?? '')
               ? '<!-- tofu-plan-failure:' + module + ':' + event.head.sha + ':' + context.runId + ':' + attempt + ' -->'
               : null;
-            const matches = comments.filter(c => c.user?.login === 'github-actions[bot]' && c.body?.includes(marker));
+            const matches = comments.filter(c => c.user?.login === 'github-actions[bot]' && footer(c)?.[1] === module);
             if (matches.some(newer)) { core.notice('Skipping publication for an older Plan run'); return; }
-            const publishedFailure = failureMarker && marker + '\n' + failureMarker + '\n<!-- tofu-plan-run:' + runNumber + ':' + attempt + ' -->';
+            const publishedFailure = failureMarker && marker + '\n' + failureMarker + '\n<!-- tofu-plan-run:' + caller + ':' + runNumber + ':' + attempt + ' -->';
             const previous = matches.filter(c =>
               !(process.env.AUTHORIZED === 'true' && publishedFailure && c.body.trimEnd().endsWith(publishedFailure)));
             if (previous.length === 0) {

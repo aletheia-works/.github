@@ -104,6 +104,10 @@ Live Plan and its PR comment run automatically only for a current head
 signed by the active organization Owner who opened the PR, from their own
 fork or this repository. If an autofix or another push changes the head,
 the Owner must sign the new head before live Plan runs again.
+Only the newest Plan run for each module can update the PR result.
+To refresh after an overlapping Apply or other change, rerun that newest
+run for the current head, not an older run. A superseded Plan cannot
+publish its result; its run fails with guidance to use the newest run.
 Dependabot-authored provider bumps receive credential-free validation
 only. If a live Plan is needed, open an Owner-signed replacement PR
 before allowing the bot PR to merge. Merging to `main` triggers

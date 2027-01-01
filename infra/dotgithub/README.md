@@ -63,6 +63,10 @@ for the isolation rationale.
 Edit the `.tf` files on a branch and open a PR. Credential-free validation
 runs on relevant PRs, while live Plan and its PR comment require the
 active organization Owner who opened the PR to sign its current head.
+Only the newest Plan run for each module can update the PR result.
+To refresh after an overlapping Apply or other change, rerun that newest
+run for the current head, not an older run. A superseded Plan cannot
+publish its result; its run fails with guidance to use the newest run.
 Merging to `main` triggers `tofu apply` automatically.
 
 Apply authenticates as the existing GitHub App through OIDC, without the
