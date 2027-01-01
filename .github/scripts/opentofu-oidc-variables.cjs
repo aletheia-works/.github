@@ -42,8 +42,30 @@ function probeValues(env, context) {
   return { name, path: variables + '/' + name, created: 'probe-created:' + env.PROBE_MARKER, updated: 'probe-updated:' + env.PROBE_MARKER };
 }
 
-async function mintVariablesToken({ core, env, fetch, access = 'write' }) {
+async function mintVariablesToken({ core, env, fetch, access = 'write', repository = '.github' }) {
   if (!['read', 'write'].includes(access)) throw new Error('Invalid Variables permission');
+  const sourceRepositories = ['paludarium', 'formicarium', 'vivarium', 'coi-serviceworker'];
+  if (repository !== '.github' && (!sourceRepositories.includes(repository) || access !== 'read')) {
+    throw new Error('Only read access to a known migration source repository is allowed');
+  }
+  const token = await mintScopedRepositoryToken({ core, env, fetch, repository, permissions: { actions_variables: access } });
+  core.info('PASS: token restricted to ' + repository + ' and Variables ' + access);
+  return token;
+}
+
+async function mintRepositoryProviderToken({ core, env, fetch, repository, access = 'read' }) {
+  if (!['paludarium', 'formicarium', 'vivarium', 'coi-serviceworker'].includes(repository) || !['read', 'write'].includes(access)) {
+    throw new Error('Invalid repository provider scope');
+  }
+  const permissions = { administration: 'write', actions: 'read', contents: 'read', issues: access };
+  if (repository !== 'coi-serviceworker') permissions.pages = access;
+  if (repository === 'formicarium') permissions.actions_variables = access;
+  const token = await mintScopedRepositoryToken({ core, env, fetch, repository, permissions });
+  core.info('PASS: repository provider token restricted to ' + repository + ' and required permissions');
+  return token;
+}
+
+async function mintScopedRepositoryToken({ core, env, fetch, repository, permissions }) {
   if (!env.CLIENT_ID) throw new Error('Missing App client ID');
   const query = '?client_id=' + encodeURIComponent(env.CLIENT_ID);
   let oidc;
@@ -58,8 +80,8 @@ async function mintVariablesToken({ core, env, fetch, access = 'write' }) {
   if (!Number.isSafeInteger(installation?.id) || installation.id <= 0 ||
       installation.account?.login !== 'aletheia-works') throw new Error('Unexpected app installation');
   const { data: issued } = await request(fetch, 'POST', '/app/installations/' + installation.id + '/access_tokens' + query, oidc, [201], {
-    repositories: ['.github'],
-    permissions: { actions_variables: access },
+    repositories: [repository],
+    permissions,
   });
   const token = issued?.token;
   if (typeof token !== 'string' || !token) throw new Error('Missing installation token');
@@ -67,17 +89,17 @@ async function mintVariablesToken({ core, env, fetch, access = 'write' }) {
   // Export immediately so the separate always-run cleanup can revoke even
   // when validation below fails. Never export an unmasked credential.
   core.setOutput('token', token);
-  if (issued.permissions?.actions_variables !== access ||
+  if (!issued.permissions ||
+      Object.entries(permissions).some(([key, value]) => issued.permissions[key] !== value) ||
       Object.entries(issued.permissions).some(([key, value]) =>
-        key !== 'actions_variables' && !(key === 'metadata' && value === 'read'))) {
+        !Object.hasOwn(permissions, key) && !(key === 'metadata' && value === 'read'))) {
     throw new Error('Unexpected installation token permissions; refusing to write');
   }
   const { data: repos } = await request(fetch, 'GET', '/installation/repositories?per_page=100', token, [200]);
   if (repos?.total_count !== 1 || repos.repositories?.length !== 1 ||
-      repos.repositories[0].full_name !== 'aletheia-works/.github') {
+      repos.repositories[0].full_name !== 'aletheia-works/' + repository) {
     throw new Error('Unexpected installation token repository scope; refusing to write');
   }
-  core.info('PASS: token restricted to .github and Variables ' + access);
   return token;
 }
 
@@ -119,6 +141,25 @@ async function readPlanPointer({ core, env, fetch, requireExpected = false }) {
   core.setOutput('artifact', artifact);
   core.setOutput('directory', directory);
   core.info('PASS: recorded state pointer and pending marker checked');
+}
+
+async function readMigrationPointer({ core, env, fetch, requireExpected = false }) {
+  const source = env.SOURCE_REPOSITORY;
+  if (!['paludarium', 'formicarium', 'vivarium', 'coi-serviceworker'].includes(source) || !env.VARIABLES_TOKEN) {
+    throw new Error('Unexpected migration source');
+  }
+  const endpoint = '/repos/aletheia-works/' + source + '/actions/variables';
+  const marker = endpoint + '/LATEST_APPLY_RUN_ID_PENDING_APPLY';
+  const token = env.VARIABLES_TOKEN;
+  if (requireExpected && !/^[1-9][0-9]*$/.test(env.EXPECTED_RUN_ID ?? '')) throw new Error('Missing expected migration source run');
+  if ((await request(fetch, 'GET', marker, token, [200, 404])).status !== 404) throw new Error('Unresolved source Apply');
+  await request(fetch, 'GET', endpoint + '?per_page=1', token, [200]);
+  const { data } = await request(fetch, 'GET', endpoint + '/LATEST_APPLY_RUN_ID', token, [200]);
+  if (data?.name !== 'LATEST_APPLY_RUN_ID' || typeof data.value !== 'string' || !/^[1-9][0-9]*$/.test(data.value)) throw new Error('Invalid source state pointer');
+  if (env.EXPECTED_RUN_ID && data.value !== env.EXPECTED_RUN_ID) throw new Error('Source state pointer changed');
+  if ((await request(fetch, 'GET', marker, token, [200, 404])).status !== 404) throw new Error('Unresolved source Apply');
+  core.setOutput('run_id', data.value);
+  core.info('PASS: migration source pointer and pending marker checked');
 }
 
 async function probe({ core, context, env, fetch }) {
@@ -164,4 +205,4 @@ async function cleanup({ core, context, env, fetch }) {
   }
 }
 
-module.exports = { mint, probe, cleanup, mintVariablesToken, revokeVariablesToken, readPlanPointer };
+module.exports = { mint, probe, cleanup, mintVariablesToken, mintRepositoryProviderToken, revokeVariablesToken, readPlanPointer, readMigrationPointer };

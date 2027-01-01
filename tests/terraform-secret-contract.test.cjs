@@ -127,8 +127,11 @@ test('local OIDC Plan uses only the state passphrase', () => {
   assert.deepEqual(usedSecrets(workflow('opentofu-plan')), [passphrase]);
 });
 
-test('local OIDC Seed uses only the state passphrase', () => {
+test('local OIDC Seed and migration use only the state passphrase', () => {
   assert.deepEqual(usedSecrets(workflow('opentofu-seed')), [passphrase]);
+  const migration = workflow('terraform-state-migration');
+  assert.deepEqual(usedSecrets(migration), [passphrase]);
+  assert.deepEqual(declaredSecrets(migration, true), [passphrase]);
 });
 
 for (const module of ['dotgithub', 'org']) {

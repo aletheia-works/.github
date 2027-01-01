@@ -1,0 +1,299 @@
+name: Transfer encrypted repository state
+
+on:
+  workflow_call:
+    inputs:
+      repository:
+        required: true
+        type: string
+      operation:
+        required: true
+        type: string
+      import_address:
+        type: string
+        default: ''
+      import_id:
+        type: string
+        default: ''
+      expected_recovery_source:
+        type: string
+        default: ''
+      expected_source_run:
+        type: string
+        default: ''
+      expected_state_sha256:
+        type: string
+        default: ''
+    secrets:
+      TF_STATE_PASSPHRASE:
+        required: true
+
+permissions: {}
+
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    permissions:
+      contents: read
+      actions: write
+      id-token: write
+    steps:
+      - name: Checkout trusted main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Validate migration entrypoint
+        id: target
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          SOURCE_REPOSITORY: ${{ inputs.repository }}
+          OPERATION: ${{ inputs.operation }}
+          IMPORT_ADDRESS: ${{ inputs.import_address }}
+          IMPORT_ID: ${{ inputs.import_id }}
+          EXPECTED_RECOVERY_SOURCE: ${{ inputs.expected_recovery_source }}
+          EXPECTED_SOURCE_RUN: ${{ inputs.expected_source_run }}
+          EXPECTED_STATE_SHA256: ${{ inputs.expected_state_sha256 }}
+        with:
+          script: |
+            require('./.github/scripts/opentofu-state-migration.cjs').validate({context, core, env: process.env});
+            await require('./.github/scripts/opentofu-oidc-seed.cjs').current({github, context});
+
+      - name: Mint membership read token
+        id: members
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.BOT_CLIENT_ID }}
+          owner: aletheia-works
+          repositories: .github
+          permission-members: read
+
+      - name: Require active Owner
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          github-token: ${{ steps.members.outputs.token }}
+          script: |
+            await require('./.github/scripts/opentofu-oidc-seed.cjs').owner({github, context});
+
+      - name: Mint source Variables read token
+        id: source_vars
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          CLIENT_ID: ${{ vars.BOT_CLIENT_ID }}
+          SOURCE_REPOSITORY: ${{ inputs.repository }}
+        with:
+          script: |
+            await require('./.github/scripts/opentofu-oidc-variables.cjs').mintVariablesToken({core, env: process.env, fetch, access: 'read', repository: process.env.SOURCE_REPOSITORY});
+
+      - name: Resolve exact recorded source state
+        id: source
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          SOURCE_REPOSITORY: ${{ inputs.repository }}
+          VARIABLES_TOKEN: ${{ steps.source_vars.outputs.token }}
+          EXPECTED_RUN_ID: ${{ inputs.expected_source_run }}
+        with:
+          script: |
+            await require('./.github/scripts/opentofu-oidc-variables.cjs').readMigrationPointer({core, env: process.env, fetch});
+
+      - name: Mint source provider and artifact read token
+        id: provider
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          CLIENT_ID: ${{ vars.BOT_CLIENT_ID }}
+          SOURCE_REPOSITORY: ${{ inputs.repository }}
+        with:
+          script: |
+            await require('./.github/scripts/opentofu-oidc-variables.cjs').mintRepositoryProviderToken({core, env: process.env, fetch, repository: process.env.SOURCE_REPOSITORY, access: 'read'});
+
+      - name: Verify source configuration and artifact
+        id: artifact
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          SOURCE_REPOSITORY: ${{ inputs.repository }}
+          SOURCE_RUN_ID: ${{ steps.source.outputs.run_id }}
+          OPERATION: ${{ inputs.operation }}
+        with:
+          github-token: ${{ steps.provider.outputs.token }}
+          script: |
+            const migration = require('./.github/scripts/opentofu-state-migration.cjs');
+            await migration.verifySource({github, core, env: process.env});
+            await migration.inspectSourceArtifact({github, core, env: process.env});
+            await migration.drained({github, env: process.env});
+
+      - name: Download encrypted source artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: terraform-state
+          repository: aletheia-works/${{ inputs.repository }}
+          path: ${{ runner.temp }}/migration-source
+          run-id: ${{ steps.source.outputs.run_id }}
+          github-token: ${{ steps.provider.outputs.token }}
+
+      - name: Fingerprint encrypted bytes
+        id: hash
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          OPERATION: ${{ inputs.operation }}
+          EXPECTED_STATE_SHA256: ${{ inputs.expected_state_sha256 }}
+        with:
+          script: |
+            require('./.github/scripts/opentofu-state-migration.cjs').fingerprint({core, env: process.env});
+
+      - name: Setup OpenTofu
+        uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: latest
+          tofu_wrapper: false
+
+      - name: Verify no-change Plan with existing encrypted state
+        id: plan
+        env:
+          PLAN_OPERATION: plan-${{ inputs.repository }}
+          MODULE_DIR: ${{ steps.target.outputs.directory }}
+          STATE_FILE: ${{ runner.temp }}/migration-source/terraform.tfstate
+          GH_TOKEN: ${{ steps.provider.outputs.token }}
+          TF_STATE_PASSPHRASE: ${{ secrets.TF_STATE_PASSPHRASE }}
+        run: bash .github/scripts/opentofu-oidc-live-plan.sh
+
+      - name: Require no changes
+        env:
+          PLAN_EXIT_CODE: ${{ steps.plan.outputs.exit_code }}
+        run: test "$PLAN_EXIT_CODE" = 0
+
+      - name: Recheck source pointer and marker
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          SOURCE_REPOSITORY: ${{ inputs.repository }}
+          VARIABLES_TOKEN: ${{ steps.source_vars.outputs.token }}
+          EXPECTED_RUN_ID: ${{ steps.source.outputs.run_id }}
+        with:
+          script: |
+            await require('./.github/scripts/opentofu-oidc-variables.cjs').readMigrationPointer({core, env: process.env, fetch, requireExpected: true});
+
+      - name: Recheck source configuration and writers
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          SOURCE_REPOSITORY: ${{ inputs.repository }}
+          OPERATION: ${{ inputs.operation }}
+        with:
+          github-token: ${{ steps.provider.outputs.token }}
+          script: |
+            const migration = require('./.github/scripts/opentofu-state-migration.cjs');
+            await migration.verifySource({github, core, env: process.env});
+            await migration.drained({github, env: process.env});
+
+      - name: Require current main
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            await require('./.github/scripts/opentofu-oidc-seed.cjs').current({github, context});
+
+      - name: Recheck active Owner
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          github-token: ${{ steps.members.outputs.token }}
+          script: |
+            await require('./.github/scripts/opentofu-oidc-seed.cjs').owner({github, context});
+
+      - name: Mint destination Variables write token
+        if: inputs.operation == 'adopt-source'
+        id: destination_vars
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          CLIENT_ID: ${{ vars.BOT_CLIENT_ID }}
+        with:
+          script: |
+            await require('./.github/scripts/opentofu-oidc-variables.cjs').mintVariablesToken({core, env: process.env, fetch, access: 'write'});
+
+      - name: Require empty destination
+        if: inputs.operation == 'adopt-source'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          SOURCE_REPOSITORY: ${{ inputs.repository }}
+        with:
+          github-token: ${{ steps.destination_vars.outputs.token }}
+          script: |
+            await require('./.github/scripts/opentofu-state-migration.cjs').requireEmptyDestination({github, context, env: process.env});
+
+      - name: Upload exact encrypted source bytes
+        if: inputs.operation == 'adopt-source'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.target.outputs.artifact }}
+          path: ${{ runner.temp }}/migration-source/terraform.tfstate
+          retention-days: 90
+          overwrite: false
+          if-no-files-found: error
+
+      - name: Require unchanged main after upload
+        if: inputs.operation == 'adopt-source'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            await require('./.github/scripts/opentofu-oidc-seed.cjs').current({github, context});
+
+      - name: Recheck active Owner after upload
+        if: inputs.operation == 'adopt-source'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          github-token: ${{ steps.members.outputs.token }}
+          script: |
+            await require('./.github/scripts/opentofu-oidc-seed.cjs').owner({github, context});
+
+      - name: Recheck source after upload
+        if: inputs.operation == 'adopt-source'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          SOURCE_REPOSITORY: ${{ inputs.repository }}
+          VARIABLES_TOKEN: ${{ steps.source_vars.outputs.token }}
+          EXPECTED_RUN_ID: ${{ steps.source.outputs.run_id }}
+          OPERATION: ${{ inputs.operation }}
+        with:
+          github-token: ${{ steps.provider.outputs.token }}
+          script: |
+            const migration = require('./.github/scripts/opentofu-state-migration.cjs');
+            await migration.verifySource({github, core, env: process.env});
+            await migration.drained({github, env: process.env});
+            await require('./.github/scripts/opentofu-oidc-variables.cjs').readMigrationPointer({core, env: process.env, fetch, requireExpected: true});
+
+      - name: Publish new central state pointer
+        if: inputs.operation == 'adopt-source'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          SOURCE_REPOSITORY: ${{ inputs.repository }}
+          OPERATION: ${{ inputs.operation }}
+        with:
+          github-token: ${{ steps.destination_vars.outputs.token }}
+          script: |
+            await require('./.github/scripts/opentofu-state-migration.cjs').publish({github, context, core, env: process.env});
+
+      - name: Revoke source Variables token
+        if: always() && steps.source_vars.outputs.token != ''
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          VARIABLES_TOKEN: ${{ steps.source_vars.outputs.token }}
+        with:
+          script: |
+            await require('./.github/scripts/opentofu-oidc-variables.cjs').revokeVariablesToken({core, token: process.env.VARIABLES_TOKEN, fetch});
+
+      - name: Revoke destination Variables token
+        if: always() && steps.destination_vars.outputs.token != ''
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          VARIABLES_TOKEN: ${{ steps.destination_vars.outputs.token }}
+        with:
+          script: |
+            await require('./.github/scripts/opentofu-oidc-variables.cjs').revokeVariablesToken({core, token: process.env.VARIABLES_TOKEN, fetch});
+
+      - name: Revoke source provider token
+        if: always() && steps.provider.outputs.token != ''
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          PROVIDER_TOKEN: ${{ steps.provider.outputs.token }}
+        with:
+          script: |
+            await require('./.github/scripts/opentofu-oidc-variables.cjs').revokeVariablesToken({core, token: process.env.PROVIDER_TOKEN, fetch});

@@ -14,6 +14,11 @@ case "${PLAN_OPERATION:-}" in
     expected_dir=infra/dotgithub
     expected_repos=aletheia-works/.github
     ;;
+  plan-paludarium|plan-formicarium|plan-vivarium|plan-coi-serviceworker)
+    repository="${PLAN_OPERATION#plan-}"
+    expected_dir="infra/repositories/$repository"
+    expected_repos="aletheia-works/$repository"
+    ;;
   *) fail 'Unknown Plan operation' ;;
 esac
 [[ "${MODULE_DIR:-}" == "$expected_dir" && -n "${GH_TOKEN:-}" ]] || fail 'Unexpected module or missing token'

@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { test } = require('node:test');
-const { mint, probe, cleanup, mintVariablesToken, readPlanPointer } = require('../.github/scripts/opentofu-oidc-variables.cjs');
+const { mint, probe, cleanup, mintVariablesToken, mintRepositoryProviderToken, readPlanPointer } = require('../.github/scripts/opentofu-oidc-variables.cjs');
 
 const yaml = readFileSync(join(__dirname, '..', '.github/workflows/opentofu.yml'), 'utf8');
 assert.match(yaml, /name: Clean up probe and revoke token\s+if: always\(\) && steps\.variables-token\.outputs\.token != ''/);
@@ -29,10 +29,10 @@ function fixture(overrides = {}) {
     const response = (status, data) => ({ status, json: async () => data });
     if (url === install) return response(200, { id: 42, account: { login: 'aletheia-works' } });
     if (url === issue) {
-      assert.deepEqual(body, { repositories: ['.github'], permissions: { actions_variables: overrides.access ?? 'write' } });
-      return response(overrides.mintDenied ? 422 : 201, { token, permissions: overrides.permissions ?? { actions_variables: overrides.access ?? 'write', metadata: 'read' } });
+      assert.deepEqual(body, { repositories: [overrides.repository ?? '.github'], permissions: (overrides.expected ?? { actions_variables: overrides.access ?? 'write' }) });
+      return response(overrides.mintDenied ? 422 : 201, { token, permissions: overrides.permissions ?? { ...(overrides.expected ?? { actions_variables: overrides.access ?? 'write' }), metadata: 'read' } });
     }
-    if (url === repos) return response(200, { total_count: overrides.broadRepo ? 2 : 1, repositories: [{ full_name: 'aletheia-works/.github' }] });
+    if (url === repos) return response(200, { total_count: overrides.broadRepo ? 2 : 1, repositories: [{ full_name: 'aletheia-works/' + (overrides.repository ?? '.github') }] });
     if (url === repo && method === 'POST') {
       assert.deepEqual(body, { name, value: 'probe-created:' + outputs.marker });
       if (overrides.collision) return response(422);
@@ -64,7 +64,7 @@ function fixture(overrides = {}) {
     info: v => logs.push(v),
   };
   const args = () => ({ core, context: { runId: 123 }, env: { CLIENT_ID: 'test-client', GITHUB_RUN_ATTEMPT: '2', PROBE_TOKEN: outputs.token, PROBE_NAME: outputs.name, PROBE_MARKER: outputs.marker, PROBE_SCOPED: outputs.scoped }, fetch });
-  return { events, masked, logs, outputs, value: () => value, mint: () => mint(args()), mintRead: () => mintVariablesToken({ ...args(), access: "read" }), probe: () => probe(args()), cleanup: () => cleanup(args()) };
+  return { provider: (repository, access) => mintRepositoryProviderToken({ ...args(), repository, access }), events, masked, logs, outputs, value: () => value, mint: () => mint(args()), mintRead: repository => mintVariablesToken({ ...args(), access: "read", repository }), mintExternalWrite: repository => mintVariablesToken({ ...args(), access: 'write', repository }), probe: () => probe(args()), cleanup: () => cleanup(args()) };
 }
 const deleted = f => f.events.some(([method, url]) => method === 'DELETE' && url === path);
 const revoked = f => f.events.some(([method, url]) => method === 'DELETE' && url === revoke);
@@ -204,4 +204,35 @@ test('queued local Plan ignores old vars context and rejects state changes or a 
   markerReads=0;
   raced=true;
   await assert.rejects(read(), /Unresolved apply/);
+});
+
+test('migration Variables scope is restricted to one known source and read only', async () => {
+  const f = fixture({ access: 'read', repository: 'vivarium' });
+  await f.mintRead('vivarium');
+  assert.deepEqual(f.events[1][2], { repositories: ['vivarium'], permissions: { actions_variables: 'read' } });
+  const denied = fixture();
+  await assert.rejects(denied.mintExternalWrite('vivarium'), /Only read access/);
+  await assert.rejects(denied.mintRead('unrelated'), /Only read access/);
+  assert.equal(denied.events.length, 0);
+});
+
+test('repository provider issues only exact repository-specific Plan and Apply permissions', async () => {
+  for (const repository of ['paludarium', 'formicarium', 'vivarium', 'coi-serviceworker']) {
+    for (const access of ['read', 'write']) {
+      const expected = { administration: 'write', actions: 'read', contents: 'read', issues: access };
+      if (repository !== 'coi-serviceworker') expected.pages = access;
+      if (repository === 'formicarium') expected.actions_variables = access;
+      const good = fixture({ repository, expected });
+      await good.provider(repository, access);
+      await good.cleanup();
+      assert.ok(revoked(good));
+      const broader = fixture({ repository, expected, permissions: { ...expected, organization_administration: 'write' } });
+      await assert.rejects(broader.provider(repository, access), /Unexpected installation token permissions/);
+      await broader.cleanup();
+      assert.ok(revoked(broader));
+    }
+  }
+  const f = fixture();
+  await assert.rejects(f.provider('.github', 'read'), /Invalid repository provider scope/);
+  assert.equal(f.events.length, 0);
 });
