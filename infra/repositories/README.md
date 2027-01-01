@@ -1,8 +1,8 @@
 # Central repository configuration
 
-These roots are staged copies of the repositories' existing GitHub settings.
-They are not active state writers yet. AWS infrastructure remains in its
-original repositories.
+These roots manage the repositories' GitHub settings through centralized
+OpenTofu operations. The reviewed registry determines which roots are active
+state writers. AWS infrastructure remains in its original repositories.
 
 | Repository | Source configuration commit |
 | --- | --- |

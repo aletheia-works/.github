@@ -2,6 +2,9 @@
 // and automatic backup have been independently verified.
 const active = Object.freeze({
   'coi-serviceworker': '52825582031',
+  paludarium: '52839756129',
+  formicarium: '52840361827',
+  vivarium: '52724427701',
 });
 
 function activeModules() { return Object.keys(active); }
