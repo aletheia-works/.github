@@ -363,6 +363,7 @@ jobs:
           github-token: ${{ steps.central_app.outputs.token }}
 
       - name: Require identical adopted state before initial Apply
+        id: initial_bytes
         if: steps.auth_guard.outputs.external == 'true'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
@@ -585,6 +586,10 @@ jobs:
       # failure comments on the existing open issue rather than filing a
       # new one per run. The hidden HTML marker distinguishes auto-filed
       # issues from human-filed ones that happen to share the label.
+      # A byte mismatch on an initial-only dispatch is a failed precondition,
+      # not proof of a failed mutation. The error tells the owner to verify
+      # previous publication or reconcile the mismatch before first Apply.
+      # Do not auto-file a mutation recovery issue for that refusal.
       - name: Notify on failure
         if: >-
           always() && steps.auth_guard.outcome == 'success' &&
@@ -594,7 +599,8 @@ jobs:
           steps.apply.outcome == 'cancelled' ||
           steps.require_state.outcome == 'failure' ||
           (contains(fromJSON('["success", "failure", "cancelled"]'), steps.mark_pending.outcome) && steps.clear_pending.outcome != 'success') ||
-          (failure() && steps.artifact_guard.outputs.artifact_exists != 'true'))))
+          (failure() && steps.artifact_guard.outputs.artifact_exists != 'true' &&
+           !(steps.initial_bytes.outputs.bytes_mismatch == 'true' && steps.pending_guard.outcome == 'success' && steps.mark_pending.outcome == 'skipped')))))
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           WORKING_DIRECTORY: ${{ steps.auth_guard.outputs.module_dir }}

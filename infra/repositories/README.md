@@ -47,7 +47,12 @@ required installation permissions are accepted.
    `backup-central` run after successful state publication. Check both exact
    encrypted artifacts and the new central pointer. At this stage backups
    are manual apart from the first Apply's dispatch; renew with
-   backup-central before expiry. Do not retire legacy workflow files until
+   backup-central before expiry. This Apply is only the initial cutover
+   proof; do not repeat it after verifying successful publication. A
+   later encrypted-byte mismatch can be expected after publication, but
+   if the initial publication is unverified, reconcile both states
+   before trying again. An unresolved pending marker still requires
+   recovery. Do not retire legacy workflow files until
    the separately reviewed scheduled central backups are deployed and
    verified. Retain the original encrypted artifacts and pointer until
    their existing retention expires (90 days). Never resume old writers while central writers

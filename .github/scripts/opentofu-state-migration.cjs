@@ -143,7 +143,8 @@ function requireAdoptedBytes({core, env, root = process.cwd(), runnerTemp = proc
     if (!fs.lstatSync(file).isFile()) throw new Error('Expected recorded encrypted state file.');
   }
   if (!fs.readFileSync(source).equals(fs.readFileSync(adopted))) {
-    throw new Error('Source encrypted state differs from adopted bytes; reconcile before initial Apply.');
+    core.setOutput('bytes_mismatch', 'true');
+    throw new Error('Initial-only Apply refused: source and central encrypted state bytes differ. If initial publication is already verified, use backup-central instead of repeating Apply. Otherwise inspect both states and reconcile before the initial Apply. No mutation started.');
   }
   core.info('PASS: source and adopted encrypted state bytes match');
 }

@@ -125,8 +125,14 @@ test('initial central Apply requires byte-identical adopted state, not just a no
   fs.mkdirSync(dest, { recursive: true });
   fs.writeFileSync(path.join(source, 'terraform.tfstate'), 'encrypted fixture A');
   fs.writeFileSync(path.join(dest, 'terraform.tfstate'), 'encrypted fixture A');
-  const args = { root, runnerTemp: root, env: { SOURCE_REPOSITORY: 'vivarium' }, core: { info() {} } };
+  const outputs = {};
+  const args = { root, runnerTemp: root, env: { SOURCE_REPOSITORY: 'vivarium' }, core: { info() {}, setOutput(k, v) { outputs[k] = v; } } };
   requireAdoptedBytes(args);
   fs.writeFileSync(path.join(source, 'terraform.tfstate'), 'encrypted fixture B');
-  assert.throws(() => requireAdoptedBytes(args), /differs from adopted bytes/);
+  assert.throws(() => requireAdoptedBytes(args), /Initial-only Apply refused.*use backup-central.*reconcile/);
+  assert.equal(outputs.bytes_mismatch, 'true');
+  delete outputs.bytes_mismatch;
+  fs.unlinkSync(path.join(source, 'terraform.tfstate'));
+  assert.throws(() => requireAdoptedBytes(args), /ENOENT/);
+  assert.equal(outputs.bytes_mismatch, undefined);
 });

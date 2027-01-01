@@ -511,9 +511,8 @@ test('both existing local callers own all backup events without PAT fallback; th
 });
 
 test('OIDC and legacy backup retain identical state guards and artifact handling', () => {
-  for (const yaml of [backup, oidcBackup]) {
-    assert.match(yaml, /group: \$\{\{ (?:github\.run_attempt != 1 .*? \|\| )?inputs\.state_artifact_name \}\}\s+cancel-in-progress: false/);
-  }
+  assert.match(backup, /group: \$\{\{ inputs\.state_artifact_name \}\}\s+cancel-in-progress: false/);
+  assert.match(oidcBackup, /group: \$\{\{ github\.run_attempt != 1 && github\.event_name == 'workflow_dispatch' && github\.event\.inputs\.operation == 'backup-central' && format\('central-backup-rerun-\{0\}', github\.run_id\) \|\| inputs\.state_artifact_name \}\}\s+cancel-in-progress: false/);
   for (const step of [
     'Warn about unresolved apply', 'Require a new state artifact',
     'Resolve the run holding the state', 'Point the run-id variable at this run',
@@ -1251,13 +1250,14 @@ test('edited and CRLF Plan comments remain identifiable without trusting output 
 });
 
 test('central initial Apply checks source bytes and pointer before mutation; backup follows publication', () => {
-  const ops = require('node:fs').readFileSync('.github/workflows/opentofu-operations.yml', 'utf8').replace(/\r\n/g, '\n');
-  const seed = require('node:fs').readFileSync('.github/workflows/opentofu-seed.yml', 'utf8').replace(/\r\n/g, '\n');
+  const ops = workflow('opentofu-operations');
+  const seed = workflow('opentofu-seed');
   assert.match(seed, /central-operations:\n    if: >-\n      github.run_attempt == 1/);
   assert.match(seed, /invalid-central-operation:[\s\S]*?github.run_attempt != 1[\s\S]*?exit 1/);
   assert.match(ops, /always\(\) && github.run_attempt == 1 && needs.apply.outputs.state_published == 'true'/);
   assert.match(ops, /Report backup dispatch failure[\s\S]*?issues.create/);
   assert.match(stepBlock(oidcApply, 'Require identical adopted state before initial Apply'), /requireAdoptedBytes/);
+  assert.match(stepBlock(oidcApply, 'Notify on failure'), /!\(steps\.initial_bytes\.outputs\.bytes_mismatch == 'true' && steps\.pending_guard\.outcome == 'success' && steps\.mark_pending\.outcome == 'skipped'\)/);
   assert.ok(oidcApply.indexOf('Require identical adopted state before initial Apply') < oidcApply.indexOf('Prepare saved Plan'));
   assert.match(stepBlock(oidcApply, 'Require retired source writers before central Apply'), /readMigrationPointer.*requireExpected: true/);
   assert.ok(oidcApply.indexOf('Require retired source writers before central Apply') < oidcApply.indexOf('Mark apply pending'));
