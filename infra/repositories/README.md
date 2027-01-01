@@ -48,7 +48,12 @@ required installation permissions are accepted.
    encrypted artifacts and the new central pointer. At this stage backups
    are manual apart from the first Apply's dispatch; renew with
    backup-central before expiry. This Apply is only the initial cutover
-   proof; do not repeat it after verifying successful publication. A
+   proof; do not repeat it after verifying successful publication.
+   Routine central Apply and scheduled Backup are not yet deployed.
+   Keep the repository's GitHub infrastructure configuration frozen
+   until the separate routine central Apply workflow is deployed and
+   verified; do not resume the old writers. During this interval,
+   changes to that configuration cannot be applied. A
    later encrypted-byte mismatch can be expected after publication, but
    if the initial publication is unverified, reconcile both states
    before trying again. An unresolved pending marker still requires
