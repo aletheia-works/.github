@@ -272,8 +272,25 @@ jobs:
     secrets:
       TF_STATE_PASSPHRASE: ${{ secrets.TF_STATE_PASSPHRASE }}
 
+  invalid-central-operation:
+    if: >-
+      contains(fromJSON('["apply-central", "backup-central"]'), inputs.operation) &&
+      (github.repository != 'aletheia-works/.github' || github.ref != 'refs/heads/main' ||
+       github.run_attempt != 1 ||
+       !contains(fromJSON('["paludarium", "formicarium", "vivarium", "coi-serviceworker"]'), inputs.module) ||
+       inputs.import_address != '' || inputs.import_id != '' || inputs.expected_recovery_source != '' ||
+       inputs.expected_source_run != '' || inputs.expected_state_sha256 != '')
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - run: |
+          echo "::error::Central operations require a fresh main dispatch, a repository module and no import or recovery inputs."
+          exit 1
+
   central-operations:
     if: >-
+      github.run_attempt == 1 &&
       github.repository == 'aletheia-works/.github' &&
       github.ref == 'refs/heads/main' &&
       contains(fromJSON('["paludarium", "formicarium", "vivarium", "coi-serviceworker"]'), inputs.module) &&

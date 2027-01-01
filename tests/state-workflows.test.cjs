@@ -469,8 +469,10 @@ test('backup OIDC authentication binds each trusted main caller to its own state
     const env = { GITHUB_WORKFLOW_REF: 'aletheia-works/.github/.github/workflows/opentofu-seed.yml@refs/heads/main',
       MODULE_DIR: 'infra/repositories/' + module, STATE_ARTIFACT_NAME: 'terraform-state-' + module,
       STATE_RUN_ID_VARIABLE: 'LATEST_APPLY_RUN_ID_' + module.toUpperCase().replaceAll('-', '_') };
+    env.GITHUB_RUN_ATTEMPT = '1';
     const context = { ...trusted, payload: { inputs: { operation: 'backup-central', module } } };
     await step({}, context, {}, { env });
+    await assert.rejects(() => step({}, context, {}, { env: { ...env, GITHUB_RUN_ATTEMPT: '2' } }), /fresh dispatch/);
     await assert.rejects(() => step({}, context, {}, { env: { ...env, STATE_ARTIFACT_NAME: 'terraform-state' } }), /Unexpected OIDC state target/);
     await assert.rejects(() => step({}, { ...context, payload: { inputs: { operation: 'apply-central', module } } }, {}, { env }), /trusted main-only/);
     await assert.rejects(() => step({}, { ...context, eventName: 'pull_request_target' }, {}, { env }), /trusted main-only/);
@@ -510,7 +512,7 @@ test('both existing local callers own all backup events without PAT fallback; th
 
 test('OIDC and legacy backup retain identical state guards and artifact handling', () => {
   for (const yaml of [backup, oidcBackup]) {
-    assert.match(yaml, /group: \$\{\{ inputs\.state_artifact_name \}\}\s+cancel-in-progress: false/);
+    assert.match(yaml, /group: \$\{\{ (?:github\.run_attempt != 1 .*? \|\| )?inputs\.state_artifact_name \}\}\s+cancel-in-progress: false/);
   }
   for (const step of [
     'Warn about unresolved apply', 'Require a new state artifact',
@@ -724,7 +726,7 @@ test('OIDC reruns read the pending marker but cannot mint provider credentials o
 });
 
 test('OIDC Apply keeps the state writer contract and separate scoped tokens', () => {
-  assert.match(oidcApply, /group: \$\{\{ inputs\.module == 'github-org' && 'terraform-state' \|\| format\('terraform-state-\{0\}', inputs\.module\) \}\}\n  cancel-in-progress: false/);
+  assert.match(oidcApply, /group: \$\{\{ github\.run_attempt != 1 .*?format\('central-apply-rerun-\{0\}', github\.run_id\) \|\| inputs\.module == 'github-org' && 'terraform-state' \|\| format\('terraform-state-\{0\}', inputs\.module\) \}\}\n  cancel-in-progress: false/);
   assert.match(oidcApply, /environment: production/);
   assert.match(oidcApply, /permissions:\n      contents: read\n      actions: write\n      issues: write\n      id-token: write/);
   assert.match(oidcApply, /workflow_call:/);
@@ -1246,4 +1248,17 @@ test('edited and CRLF Plan comments remain identifiable without trusting output 
   f.updates.length = 0;
   await publishPlan(f, 'success', '1', '12');
   assert.deepEqual(f.updates.map(c => c.comment_id), [1, 4]);
+});
+
+test('central initial Apply checks source bytes and pointer before mutation; backup follows publication', () => {
+  const ops = require('node:fs').readFileSync('.github/workflows/opentofu-operations.yml', 'utf8').replace(/\r\n/g, '\n');
+  const seed = require('node:fs').readFileSync('.github/workflows/opentofu-seed.yml', 'utf8').replace(/\r\n/g, '\n');
+  assert.match(seed, /central-operations:\n    if: >-\n      github.run_attempt == 1/);
+  assert.match(seed, /invalid-central-operation:[\s\S]*?github.run_attempt != 1[\s\S]*?exit 1/);
+  assert.match(ops, /always\(\) && github.run_attempt == 1 && needs.apply.outputs.state_published == 'true'/);
+  assert.match(ops, /Report backup dispatch failure[\s\S]*?issues.create/);
+  assert.match(stepBlock(oidcApply, 'Require identical adopted state before initial Apply'), /requireAdoptedBytes/);
+  assert.ok(oidcApply.indexOf('Require identical adopted state before initial Apply') < oidcApply.indexOf('Prepare saved Plan'));
+  assert.match(stepBlock(oidcApply, 'Require retired source writers before central Apply'), /readMigrationPointer.*requireExpected: true/);
+  assert.ok(oidcApply.indexOf('Require retired source writers before central Apply') < oidcApply.indexOf('Mark apply pending'));
 });

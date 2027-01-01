@@ -135,6 +135,19 @@ function fingerprint({ core, env, runnerTemp = process.env.RUNNER_TEMP }) {
   core.info('Encrypted source state SHA-256: ' + hash);
 }
 
+function requireAdoptedBytes({core, env, root = process.cwd(), runnerTemp = process.env.RUNNER_TEMP}) {
+  const t = target(env.SOURCE_REPOSITORY);
+  const source = path.join(runnerTemp, 'migration-source', 'terraform.tfstate');
+  const adopted = path.join(root, t.directory, 'terraform.tfstate');
+  for (const file of [source, adopted]) {
+    if (!fs.lstatSync(file).isFile()) throw new Error('Expected recorded encrypted state file.');
+  }
+  if (!fs.readFileSync(source).equals(fs.readFileSync(adopted))) {
+    throw new Error('Source encrypted state differs from adopted bytes; reconcile before initial Apply.');
+  }
+  core.info('PASS: source and adopted encrypted state bytes match');
+}
+
 async function requireEmptyDestination({ github, context, env }) {
   const t = target(env.SOURCE_REPOSITORY);
   await github.rest.actions.listRepoVariables({ ...context.repo, per_page: 1 });
@@ -157,4 +170,4 @@ async function publish({ github, context, core, env }) {
   core.info('PASS: migrated encrypted state pointer published');
 }
 
-module.exports = { target, validate, verifySource, inspectSourceArtifact, drained, fingerprint, requireEmptyDestination, publish };
+module.exports = { target, validate, verifySource, inspectSourceArtifact, drained, fingerprint, requireAdoptedBytes, requireEmptyDestination, publish };

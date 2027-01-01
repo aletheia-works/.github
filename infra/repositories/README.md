@@ -42,12 +42,15 @@ required installation permissions are accepted.
    only if none exists. Never import or apply as part of transfer.
 5. From the same main-only Seed entrypoint, run `operation=apply-central`
    for the adopted repository. This initial operation requires a no-change
-   saved Plan and disabled/drained source writers; it dispatches a fresh
+   saved Plan, identical source and adopted encrypted bytes, an unchanged
+   source pointer, and disabled/drained source writers; it dispatches a fresh
    `backup-central` run after successful state publication. Check both exact
-   encrypted artifacts and the new central pointer before retiring legacy
-   workflow files. Retain the original encrypted artifacts and pointer until
-   their existing retention expires (90 days). Verify the central scheduled
-   backups before expiry. Never resume old writers while central writers
+   encrypted artifacts and the new central pointer. At this stage backups
+   are manual apart from the first Apply's dispatch; renew with
+   backup-central before expiry. Do not retire legacy workflow files until
+   the separately reviewed scheduled central backups are deployed and
+   verified. Retain the original encrypted artifacts and pointer until
+   their existing retention expires (90 days). Never resume old writers while central writers
    are active or restore stale source state after a central Apply. If adoption
    reports a pointer readback failure, inspect the central pointer and
    artifact before retrying.

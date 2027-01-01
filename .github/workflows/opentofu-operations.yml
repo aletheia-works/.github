@@ -36,14 +36,16 @@ jobs:
   # Backup is a fresh workflow run, never a second attempt to publish
   # the same artifact from the Apply run.
   request-backup:
-    if: needs.apply.result == 'success' && inputs.operation == 'apply-central'
+    if: always() && github.run_attempt == 1 && needs.apply.outputs.state_published == 'true' && inputs.operation == 'apply-central'
     needs: apply
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       actions: write
+      issues: write
     steps:
       - name: Dispatch fresh backup
+        id: dispatch
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           MODULE: ${{ inputs.module }}
@@ -59,6 +61,19 @@ jobs:
             await github.rest.actions.createWorkflowDispatch({
               ...context.repo, workflow_id: 'opentofu-seed.yml', ref: 'main',
               inputs: { module: process.env.MODULE, operation: 'backup-central' },
+            });
+
+      - name: Report backup dispatch failure
+        if: failure() && steps.dispatch.outcome == 'failure'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          MODULE: ${{ inputs.module }}
+        with:
+          script: |
+            await github.rest.issues.create({
+              ...context.repo,
+              title: 'Central state backup dispatch failed: ' + process.env.MODULE,
+              body: 'The Apply published state, but the automatic backup dispatch failed. Verify the current pointer and dispatch a fresh backup-central run before the encrypted artifact expires. Run: ' + context.runId,
             });
 
   backup:
