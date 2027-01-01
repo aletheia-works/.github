@@ -930,6 +930,8 @@ test('credential-free validation has no privileged events, state, token or secre
   assert.match(validate, /module: \[github-org, dotgithub\]/);
   assert.match(validate, /tofu fmt -check -recursive/);
   assert.match(validate, /tofu init -backend=false -input=false -lockfile=readonly/);
+  assert.match(validate, /id: fmt\n/);
+  assert.match(validate, /id: init\n/);
   assert.match(validate, /steps\.fmt\.outcome == 'failure'/);
   assert.match(validate, /steps\.init\.outcome == 'success'/);
   assert.match(validate, /tofu validate -no-color/);
@@ -951,7 +953,8 @@ test('Plan retargeting and bot-authored PRs keep the local authorization boundar
     assert.match(caller, /branches: \[main\]/);
     assert.match(caller, /types: \[opened, synchronize, reopened, edited\]/);
   }
-  assert.match(stepBlock(plan, 'Skip bot-authored local PR'), /user.type == 'Bot'/);
+  assert.match(stepBlock(plan, 'Skip bot-authored local PR'), /github\.repository == 'aletheia-works\/\.github' && github\.event\.pull_request\.user\.type == 'Bot'/);
+  assert.match(plan, /timeout-minutes: \$\{\{ github\.repository == 'aletheia-works\/\.github' && 5 \|\| 360 \}\}/);
   assert.match(stepBlock(plan, 'Authorize signed owner head'), /user.type != 'Bot'/);
   assert.match(plan, /steps\.owner\.outputs\.allowed \|\| steps\.bot\.outputs\.allowed/);
   assert.match(plan, /timeout-minutes: \$\{\{ github\.repository == 'aletheia-works\/\.github' && 15 \|\| 360 \}\}/);
@@ -972,11 +975,20 @@ function planStatusFixture() {
     { id: 3, user: { login: 'someone' }, body: 'Ready to apply <!-- tofu-plan:infra/github-org -->' },
     { id: 4, user: { login: 'github-actions[bot]' }, body: 'old duplicate <!-- tofu-plan:infra/github-org -->' },
   ];
-  f.api.rest.issues = { listComments: async () => {}, updateComment: async update => updates.push(update) };
+  f.api.rest.issues = {
+    listComments: async () => {},
+    updateComment: async update => {
+      updates.push(update);
+      comments.find(c => c.id === update.comment_id).body = update.body;
+    },
+    createComment: async comment => {
+      comments.push({ id: 5, user: { login: 'github-actions[bot]' }, body: comment.body });
+    },
+  };
   f.api.paginate = async () => comments;
   f.ctx.runId = 123;
   const report = (env = { WORKING_DIRECTORY: 'infra/github-org', AUTHORIZED: 'false' }) =>
-    stepScript(plan, 'Invalidate prior live Plan comment')(f.api, f.ctx, { notice() {} }, { env });
+    stepScript(plan, 'Invalidate prior live Plan comment')(f.api, f.ctx, { notice() {} }, { env: { GITHUB_RUN_ATTEMPT: '1', ...env } });
   return { ...f, updates, comments, report };
 }
 test('unavailable live Plan replaces only this module’s old bot comments, labels exact head', async () => {
@@ -1027,4 +1039,61 @@ test('current live Plan updates only the matching bot comment with pagination', 
   }, () => ({ readFileSync: () => 'No changes.' }));
   assert.deepEqual(f.updates.map(c => c.comment_id), [1, 4]);
   assert.ok(f.updates[0].body.includes('Planned head: ' + ownerHead));
+});
+
+test('unavailable reporter runs even if authorization or Plan fails or skips', () => {
+  assert.match(plan, /report-unavailable:\n[^]*?needs: \[authorize, plan\]\n    if: >-\n      !cancelled\(\) && github\.repository == 'aletheia-works\/\.github' &&\n      needs\.plan\.result != 'success'/);
+});
+
+async function publishPlan(f, status = 'failure', attempt = '1') {
+  f.ctx.issue = { number: ownerEvent.number };
+  f.ctx.actor = 'Owner';
+  await stepScript(plan, 'Post Plan to PR')(f.api, f.ctx, { notice() {} }, {
+    env: { PLAN_OUTPUT_PATH: 'unused', WORKING_DIRECTORY: 'infra/github-org', FMT_STATUS: 'success', VALIDATE_STATUS: 'success', PLAN_STATUS: status, GITHUB_RUN_ATTEMPT: attempt },
+  }, () => ({ readFileSync: () => 'synthetic Plan diagnostics' }));
+}
+
+test('failed Plan diagnostics survive the final failure and unavailable reporter', async () => {
+  for (const firstPlan of [true, false]) {
+    const f = planStatusFixture();
+    if (firstPlan) f.comments.length = 0;
+    await publishPlan(f);
+    const current = f.comments.filter(c => c.user.login === 'github-actions[bot]' && c.body.includes('<!-- tofu-plan:infra/github-org -->'));
+    assert.ok(current.length > 0);
+    assert.ok(current.every(c => c.body.includes('synthetic Plan diagnostics')));
+    if (!firstPlan) {
+      // A duplicate from an earlier run must still be invalidated.
+      f.comments.push({ id: 6, user: { login: 'github-actions[bot]' }, body: 'old result <!-- tofu-plan:infra/github-org -->' });
+    }
+    f.updates.length = 0;
+    await f.report({ WORKING_DIRECTORY: 'infra/github-org', AUTHORIZED: 'true' });
+    assert.deepEqual(f.updates.map(c => c.comment_id), firstPlan ? [] : [6]);
+    assert.ok(current.every(c => c.body.includes('synthetic Plan diagnostics')));
+  }
+});
+
+test('unavailable reporter invalidates a previous run attempt or a newly unauthorized Plan', async () => {
+  for (const env of [{ GITHUB_RUN_ATTEMPT: '2', AUTHORIZED: 'true' }, { GITHUB_RUN_ATTEMPT: '1', AUTHORIZED: 'false' }]) {
+    const f = planStatusFixture();
+    await publishPlan(f);
+    f.updates.length = 0;
+    await f.report({ WORKING_DIRECTORY: 'infra/github-org', ...env });
+    assert.deepEqual(f.updates.map(c => c.comment_id), [1, 4]);
+    assert.ok(f.updates.every(c => c.body.includes('Live Plan unavailable')));
+  }
+});
+
+test('Plan publication rechecks head after listing comments and before each write', async () => {
+  const f = planStatusFixture();
+  f.api.paginate = async () => { f.pr.head.sha = 'b'.repeat(40); return f.comments; };
+  await publishPlan(f, 'success');
+  assert.deepEqual(f.updates, []);
+  const g = planStatusFixture();
+  const update = g.api.rest.issues.updateComment;
+  g.api.rest.issues.updateComment = async data => {
+    await update(data);
+    g.pr.head.sha = 'b'.repeat(40);
+  };
+  await publishPlan(g, 'success');
+  assert.deepEqual(g.updates.map(c => c.comment_id), [1]);
 });

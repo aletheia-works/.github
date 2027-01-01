@@ -409,6 +409,11 @@ jobs:
             // Marker scoped by working_directory so one PR can carry plan
             // comments for multiple modules without collision.
             const marker = `<!-- tofu-plan:${workingDir} -->`;
+            // Preserve a failed Plan posted by this exact run attempt. Earlier
+            // results (including a rerun of the same head) remain invalidatable.
+            const failureMarker = local && planStatus === 'failure'
+              ? `\n<!-- tofu-plan-failure:${workingDir}:${event.head.sha}:${context.runId}:${process.env.GITHUB_RUN_ATTEMPT} -->`
+              : '';
 
             const body = `## 📋 OpenTofu Plan Result (\`${workingDir}\`)
 
@@ -429,7 +434,7 @@ jobs:
 
             ---
             *Triggered by: @${context.actor} | Planned head: ${context.payload.pull_request.head.sha}*
-            ${marker}
+            ${marker}${failureMarker}
             `;
 
             // Update the existing bot comment for this module if one exists,
@@ -501,7 +506,10 @@ jobs:
             const comments = await github.paginate(github.rest.issues.listComments, {
               ...context.repo, issue_number: event.number, per_page: 100,
             });
-            const previous = comments.filter(c => c.user?.login === 'github-actions[bot]' && c.body?.includes(marker));
+            const failureMarker = '<!-- tofu-plan-failure:' + module + ':' + event.head.sha + ':' +
+              context.runId + ':' + process.env.GITHUB_RUN_ATTEMPT + ' -->';
+            const previous = comments.filter(c => c.user?.login === 'github-actions[bot]' && c.body?.includes(marker) &&
+              !(process.env.AUTHORIZED === 'true' && c.body.trimEnd().endsWith(marker + '\n' + failureMarker)));
             if (previous.length === 0) {
               core.notice('No prior Plan comment to invalidate.');
               return;
