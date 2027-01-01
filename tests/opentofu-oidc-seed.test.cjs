@@ -85,11 +85,13 @@ test('Import publication checks live state and only advances the matching pointe
 test('read-only verify cannot enter the writer group or execute import publication', () => {
   const wf = require('node:fs').readFileSync(require('node:path').join(__dirname, '../.github/workflows/opentofu-seed.yml'), 'utf8').replace(/\r\n/g, '\n');
   const group = wf.slice(wf.indexOf('concurrency:'), wf.indexOf('jobs:'));
-  assert.match(group, /inputs\.operation == 'import' && inputs\.module == 'github-org' && 'terraform-state'/);
-  assert.match(group, /inputs\.operation == 'import' && inputs\.module == 'dotgithub' && 'terraform-state-dotgithub'/);
-  assert.match(group, /inputs\.operation == 'adopt-source' && contains\(fromJSON\('\["paludarium","formicarium","vivarium","coi-serviceworker"\]'\), inputs\.module\) && format\('terraform-state-\{0\}', inputs\.module\)/);
-  assert.match(group, /\|\|\s+format\('opentofu-seed-dispatch-\{0\}', github\.run_id\)/);
-  assert.doesNotMatch(group, /inputs\.operation == 'verify(?:-source)?'/);
+  assert.equal(group.replace(/\s+/g, ' ').trim(),
+    "concurrency: group: >- ${{ github.repository == 'aletheia-works/.github' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && " +
+    "(inputs.operation == 'import' && inputs.import_address != '' && inputs.import_id != '' && inputs.expected_source_run == '' && inputs.expected_state_sha256 == '' && " +
+    "(inputs.module == 'github-org' && 'terraform-state' || inputs.module == 'dotgithub' && 'terraform-state-dotgithub') || " +
+    "inputs.operation == 'adopt-source' && inputs.import_address == '' && inputs.import_id == '' && inputs.expected_recovery_source == '' && inputs.expected_source_run != '' && inputs.expected_state_sha256 != '' && " +
+    "contains(fromJSON('[\"paludarium\",\"formicarium\",\"vivarium\",\"coi-serviceworker\"]'), inputs.module) && format('terraform-state-{0}', inputs.module)) || " +
+    "format('opentofu-seed-dispatch-{0}', github.run_id) }} cancel-in-progress: false");
   assert.match(wf, /ACCESS: \$\{\{ inputs\.operation == 'verify' && 'read' \|\| 'write' \}\}/);
   for (const step of ['Import existing resource', 'Upload encrypted imported state', 'Publish imported state pointer']) {
     const block = wf.slice(wf.indexOf('name: ' + step));

@@ -18,6 +18,11 @@ state files belong in this directory.
 
 ## Migration order
 
+Before verification, confirm the existing GitHub App installation has
+Pages read and write (Plan requests only read) and Actions Variables
+access for the managed resources. Do not dispatch a Plan before the
+required installation permissions are accepted.
+
 1. Run `opentofu-seed.yml` on main with the target repository as the module
    and `operation=verify-source`. This uses only source read access, checks
    the current source configuration and caller inputs, and runs a live Plan
