@@ -119,6 +119,14 @@ test('GHQR proof uses a fresh trusted manual dispatch and a read-only App token 
   assert.match(probe, /GITHUB_TOKEN: \$\{\{ steps\.scan_token\.outputs\.token \}\}/);
   assert.match(probe, /test -n "\$GITHUB_TOKEN"/);
   assert.match(probe, /name: ghqr-oidc-probe-report/);
+  for (const scope of ['secret-scanning-alerts', 'security-events', 'vulnerability-alerts']) {
+    assert.ok(probe.includes('permission-' + scope + ': read'));
+    assert.equal(workflow.split('permission-' + scope + ':').length, 2);
+  }
+  const statusCheck = probe.split('name: Check alert endpoint availability (status only)')[1].split('name: Run OIDC probe')[0];
+  assert.match(statusCheck, /--output \/dev\/null --write-out '%\{http_code\}'/);
+  assert.match(statusCheck, /for endpoint in dependabot code-scanning secret-scanning/);
+  assert.match(statusCheck, /printf '%s alerts: HTTP %s\\n'/);
   const digest = weekly.match(/sha256='([a-f0-9]{64})'/)[1];
   const version = weekly.match(/version='([^']+)'/)[1];
   assert.ok(probe.includes(`sha256='${digest}'`));

@@ -392,6 +392,22 @@ jobs:
           permission-organization-custom-org-roles: read
           permission-pages: read
           permission-pull-requests: read
+          permission-secret-scanning-alerts: read
+          permission-security-events: read
+          permission-vulnerability-alerts: read
+
+      - name: Check alert endpoint availability (status only)
+        env:
+          GH_TOKEN: ${{ steps.scan_token.outputs.token }}
+        run: |
+          set -euo pipefail
+          for endpoint in dependabot code-scanning secret-scanning; do
+            status="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+              --header "Authorization: Bearer $GH_TOKEN" \
+              --header 'Accept: application/vnd.github+json' \
+              "https://api.github.com/orgs/aletheia-works/$endpoint/alerts?per_page=1")"
+            printf '%s alerts: HTTP %s\n' "$endpoint" "$status"
+          done
 
       - name: Run OIDC probe (no PAT fallback)
         env:
