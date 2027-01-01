@@ -22,9 +22,9 @@ function fixture() {
         return { data: { name, value: f.pointer } };
       },
       async listRepoVariables() { return { data: {} }; },
-      async updateRepoVariable({ value }) { writes.push(value); f.pointer = value; },
-      async createRepoVariable({ value }) { writes.push(value); f.pointer = value; },
-      async listWorkflowRunArtifacts({ run_id, name }) { const found = String(run_id) === '12' && f.live ? [{ name, expired: false }] : []; return { data: { total_count: found.length, artifacts: found } }; },
+      async updateRepoVariable({ value }) { writes.push(['update', value]); f.pointer = value; },
+      async createRepoVariable({ value }) { writes.push(['create', value]); f.pointer = value; },
+      async listWorkflowRunArtifacts({ run_id, name }) { const found = (String(run_id) === '12' && f.live || String(run_id) === '24' && f.ownArtifact) ? [{ name, expired: false }] : []; return { data: { total_count: found.length, artifacts: found } }; },
       async getWorkflow() { return { data: { state: f.disabled ? 'disabled_manually' : 'active' } }; },
       async listWorkflowRuns() { return { data: { total_count: f.pending ? 1 : 0 } }; },
     },
@@ -34,8 +34,16 @@ function fixture() {
 
 test('Seed validates exact fresh main entrypoint and verify mode', async () => {
   const f = fixture(); await validate(f.args); assert.equal(f.output.artifact, 'terraform-state');
-  for (const change of [{ GITHUB_RUN_ATTEMPT: '2' }, { MODULE: 'other' }, { IMPORT_ADDRESS: 'github_team.x' }, { GITHUB_WORKFLOW_REF: 'other' }]) {
-    await assert.rejects(validate({ ...f.args, env: { ...f.env, ...change } }));
+  for (const [change, reason] of [[{ GITHUB_RUN_ATTEMPT: '2' }, /fresh manual/], [{ MODULE: 'other' }, /Invalid Seed target/], [{ IMPORT_ADDRESS: 'github_team.x' }, /Verification does not accept/], [{ GITHUB_WORKFLOW_REF: 'other' }, /fresh manual/]]) {
+    await assert.rejects(validate({ ...f.args, env: { ...f.env, ...change } }), reason);
+  }
+  for (const change of [{ repo: { owner: 'fork', repo: '.github' } }, { ref: 'refs/heads/other' }, { eventName: 'pull_request_target' }]) {
+    await assert.rejects(validate({ ...f.args, context: { ...f.context, ...change } }), /fresh manual/);
+  }
+  const importEnv = { ...f.env, OPERATION: 'import', IMPORT_ADDRESS: 'github_team.x', IMPORT_ID: '123' };
+  await validate({ ...f.args, env: importEnv });
+  for (const change of [{ IMPORT_ADDRESS: '-var=x' }, { IMPORT_ID: '' }, { IMPORT_ID: '-flag' }]) {
+    await assert.rejects(validate({ ...f.args, env: { ...importEnv, ...change } }), /explicit resource address/);
   }
   f.tip = 'b'.repeat(40); await assert.rejects(current(f.args), /Main changed/);
   f.admin = false; await assert.rejects(owner(f.args), /Owner/);
@@ -48,6 +56,11 @@ test('Seed refuses missing, stale and unresolved state; verify cannot publish', 
   f.marker = true; await assert.rejects(resolve(f.args), /Unresolved/); f.marker = false;
   f.pointer = '13'; await assert.rejects(unchanged(f.args), /changed/);
   f.pointer = ''; await assert.rejects(resolve(f.args), /existing recorded state/);
+  f.env.QUEUED_ORG_ID = '12'; await assert.rejects(resolve(f.args), /Recorded pointer is missing/);
+  delete f.env.QUEUED_ORG_ID;
+  f.pointer = '24'; await assert.rejects(resolve(f.args), /reused state pointer/);
+  f.pointer = 'invalid'; await assert.rejects(resolve(f.args), /Invalid or reused/);
+  f.ownArtifact = true; await assert.rejects(artifact(f.args), /already exists/);
 });
 
 test('Lost-state recovery requires exact pointer, absent artifact and disabled drained writers', async () => {
@@ -63,8 +76,19 @@ test('Lost-state recovery requires exact pointer, absent artifact and disabled d
 
 test('Import publication checks live state and only advances the matching pointer', async () => {
   const f = fixture(); f.env.OPERATION = 'import';
-  await publish(f.args); assert.deepEqual(f.writes, ['24']);
+  await publish(f.args); assert.deepEqual(f.writes, [['update', '24']]);
   await assert.rejects(publish(f.args), /changed/);
   const empty = fixture(); empty.pointer = ''; Object.assign(empty.env, { OPERATION: 'import', SOURCE_RUN_ID: '' });
-  await publish(empty.args); assert.deepEqual(empty.writes, ['24']);
+  await publish(empty.args); assert.deepEqual(empty.writes, [['create', '24']]);
+});
+
+test('read-only verify cannot enter the writer group or execute import publication', () => {
+  const wf = require('node:fs').readFileSync(require('node:path').join(__dirname, '../.github/workflows/opentofu-seed.yml'), 'utf8').replace(/\r\n/g, '\n');
+  assert.match(wf, /group: \$\{\{ inputs\.operation == 'verify' && format\('opentofu-seed-verify-\{0\}', inputs\.module\)/);
+  assert.match(wf, /ACCESS: \$\{\{ inputs\.operation == 'verify' && 'read' \|\| 'write' \}\}/);
+  for (const step of ['Import existing resource', 'Upload encrypted imported state', 'Publish imported state pointer']) {
+    const block = wf.slice(wf.indexOf('name: ' + step));
+    assert.match(block.split('\n')[1], /if: inputs\.operation == 'import'/);
+  }
+  assert.ok(wf.indexOf('name: Recheck active Owner before publication') < wf.indexOf('name: Publish imported state pointer'));
 });

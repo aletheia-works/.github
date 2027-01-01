@@ -33,17 +33,19 @@ resource "terraform_data" "second" {
 }
 EOF
 expect_fail() {
+  local reason="$1"; shift
   if "$@" > "$tmp/rejected.log" 2>&1; then
     echo 'FAIL: unexpectedly accepted invalid Seed fixture'
     exit 1
   fi
+  grep -Fq "$reason" "$tmp/rejected.log"
   [[ ! -e "$RUNNER_TEMP/seed-result" ]]
 }
-expect_fail env BROAD_SCOPE=true bash "$script"
-expect_fail env TF_STATE_PASSPHRASE=invalid bash "$script"
-expect_fail env HAS_STATE=true bash "$script"
+expect_fail 'Unexpected provider token scope' env BROAD_SCOPE=true bash "$script"
+expect_fail 'Invalid state passphrase' env TF_STATE_PASSPHRASE=nonhex-nonhex-nonhex-nonhex bash "$script"
+expect_fail 'Expected encrypted recorded state' env HAS_STATE=true bash "$script"
 printf '{"version":4,"resources":[]}\n' > "$RUNNER_TEMP/seed-source/terraform.tfstate"
-expect_fail env HAS_STATE=true bash "$script"
+expect_fail 'Expected encrypted recorded state' env HAS_STATE=true bash "$script"
 bash "$script"
 jq -e '.encryption_version and .encrypted_data and (has("resources") | not)' "$RUNNER_TEMP/seed-result/terraform.tfstate" >/dev/null
 mv "$RUNNER_TEMP/seed-result/terraform.tfstate" "$RUNNER_TEMP/seed-source/terraform.tfstate"

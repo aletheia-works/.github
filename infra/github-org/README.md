@@ -97,6 +97,9 @@ local recovery. Its default `verify` operation reads the recorded encrypted
 state and runs a live Plan without importing, uploading state, or changing
 the pointer. Keep using the existing `seed-state.yml` recovery route until
 OIDC verification passes and the new recovery route is explicitly adopted.
+If a Seed run fails after publishing its artifact, inspect the current state
+pointer and artifact before retrying; a failed cleanup or readback does not
+necessarily mean the import was not recorded.
 
 This module is operated **exclusively from GitHub Actions** — there is
 no local `tofu` workflow. Plan/apply runs are triggered by pushes and

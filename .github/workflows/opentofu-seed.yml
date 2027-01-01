@@ -25,9 +25,10 @@ on:
 
 permissions: {}
 
-# Share the existing local writer group including the legacy recovery route.
+# Only imports share the existing state-writer group. Read-only verification
+# must never cancel a waiting Apply or backup.
 concurrency:
-  group: ${{ inputs.module == 'github-org' && 'terraform-state' || 'terraform-state-dotgithub' }}
+  group: ${{ inputs.operation == 'verify' && format('opentofu-seed-verify-{0}', inputs.module) || (inputs.module == 'github-org' && 'terraform-state' || 'terraform-state-dotgithub') }}
   cancel-in-progress: false
 
 jobs:
