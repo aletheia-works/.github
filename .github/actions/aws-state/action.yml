@@ -1,0 +1,90 @@
+name: AWS encrypted state
+description: Read, publish, or renew AWS state via narrowly scoped GitHub App OIDC.
+inputs:
+  client-id:
+    description: GitHub App client ID.
+    required: true
+  operation:
+    description: read, publish, or backup.
+    required: true
+  expected-run-id:
+    description: Live source pointer returned by the read operation, required only for publish.
+    required: false
+    default: ''
+outputs:
+  run-id:
+    description: Live recorded state run ID.
+    value: ${{ steps.read.outputs.run-id }}
+  published:
+    description: The published pointer was read back successfully.
+    value: ${{ steps.publish.outputs.published }}
+runs:
+  using: composite
+  steps:
+    - name: Verify AWS state caller
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      env:
+        AWS_STATE_HELPER: ${{ github.action_path }}/../../scripts/aws-oidc-state.cjs
+        AWS_STATE_OPERATION: ${{ inputs.operation }}
+        EXPECTED_RUN_ID: ${{ inputs.expected-run-id }}
+      with:
+        script: |
+          require(process.env.AWS_STATE_HELPER).validate({ context, env: process.env });
+
+    - name: Read current AWS state
+      id: read
+      if: inputs.operation == 'read' || inputs.operation == 'backup'
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      env:
+        AWS_STATE_HELPER: ${{ github.action_path }}/../../scripts/aws-oidc-state.cjs
+        AWS_STATE_OPERATION: ${{ inputs.operation }}
+        EXPECTED_RUN_ID: ${{ inputs.expected-run-id }}
+        CLIENT_ID: ${{ inputs.client-id }}
+      with:
+        script: |
+          await require(process.env.AWS_STATE_HELPER).read({ github, context, core, env: process.env, fetch });
+
+    - name: Download encrypted AWS state
+      if: inputs.operation == 'backup'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: terraform-state-aws
+        path: ${{ runner.temp }}/aws-state-backup-${{ github.run_id }}
+        run-id: ${{ steps.read.outputs.run-id }}
+        github-token: ${{ github.token }}
+
+    - name: Verify encrypted AWS state
+      id: envelope
+      if: inputs.operation == 'publish' || inputs.operation == 'backup'
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      env:
+        AWS_STATE_HELPER: ${{ github.action_path }}/../../scripts/aws-oidc-state.cjs
+        AWS_STATE_OPERATION: ${{ inputs.operation }}
+        EXPECTED_RUN_ID: ${{ inputs.expected-run-id }}
+      with:
+        script: |
+          require(process.env.AWS_STATE_HELPER).statePath({ context, core, env: process.env });
+
+    - name: Upload encrypted AWS state
+      if: inputs.operation == 'publish' || inputs.operation == 'backup'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: terraform-state-aws
+        path: ${{ steps.envelope.outputs.file }}
+        retention-days: 90
+        overwrite: false
+        if-no-files-found: error
+
+    - name: Publish current AWS state pointer
+      id: publish
+      if: inputs.operation == 'publish' || inputs.operation == 'backup'
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      env:
+        AWS_STATE_HELPER: ${{ github.action_path }}/../../scripts/aws-oidc-state.cjs
+        AWS_STATE_OPERATION: ${{ inputs.operation }}
+        EXPECTED_RUN_ID: ${{ inputs.expected-run-id }}
+        BACKUP_SOURCE: ${{ steps.read.outputs.run-id }}
+        CLIENT_ID: ${{ inputs.client-id }}
+      with:
+        script: |
+          await require(process.env.AWS_STATE_HELPER).publish({ github, context, core, env: process.env, fetch });
