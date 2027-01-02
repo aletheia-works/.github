@@ -104,31 +104,40 @@ test('read-only verify cannot enter the writer group or execute import publicati
   assert.match(wf, /access: process\.env\.ACCESS/);
 });
 
-test('GHQR proof uses a fresh trusted manual dispatch and a read-only App token only', () => {
+test('GHQR uses only its weekly schedule or a fresh trusted manual dispatch with a read-only App token', () => {
   const fs = require('node:fs');
   const path = require('node:path');
   const workflow = fs.readFileSync(path.join(__dirname, '../.github/workflows/opentofu-seed.yml'), 'utf8').replace(/\r\n/g, '\n');
-  const weekly = fs.readFileSync(path.join(__dirname, '../.github/workflows/ghqr-weekly.yml'), 'utf8');
-  const probe = workflow.split('\n  ghqr-probe:\n')[1];
+  assert.equal(fs.existsSync(path.join(__dirname, '../.github/workflows/ghqr-weekly.yml')), false);
+  const probe = workflow.split('\n  ghqr:\n')[1];
+  const routine = workflow.split('\n  routine:\n')[1].split('\n  ghqr:\n')[0];
+  assert.match(workflow, /schedule:\n    #[^\n]*\n    - cron: '0 0 \* \* 1'\n    - cron: '15 3 \* \* 1'/);
+  assert.match(routine, /github.event_name == 'schedule' && github.event.schedule == '15 3 \* \* 1'/);
+  assert.doesNotMatch(routine, /'0 0 \* \* 1'|inputs.operation == 'ghqr'/);
+  assert.match(probe, /github.event_name == 'schedule' && github.event.schedule == '0 0 \* \* 1' \|\|/);
+  assert.doesNotMatch(probe, /'15 3 \* \* 1'|github.event_name == 'push'/);
+  assert.match(probe, /concurrency:\n      group: ghqr-weekly\n      cancel-in-progress: false/);
   assert.ok(probe);
-  for (const guard of ["github.repository == 'aletheia-works/.github'", "github.ref == 'refs/heads/main'", "github.event_name == 'workflow_dispatch'", 'github.run_attempt == 1', "inputs.operation == 'ghqr-probe'", "inputs.module == 'github-org'", "inputs.import_address == ''", "inputs.import_id == ''", "inputs.expected_recovery_source == ''", "inputs.expected_source_run == ''", "inputs.expected_state_sha256 == ''"]) {
+  for (const guard of ["github.repository == 'aletheia-works/.github'", "github.ref == 'refs/heads/main'", "github.event_name == 'workflow_dispatch'", 'github.run_attempt == 1', "inputs.operation == 'ghqr'", "inputs.module == 'github-org'", "inputs.import_address == ''", "inputs.import_id == ''", "inputs.expected_recovery_source == ''", "inputs.expected_source_run == ''", "inputs.expected_state_sha256 == ''"]) {
     assert.ok(probe.includes(guard), guard);
   }
   assert.match(probe, /permissions:\n      contents: read\n      id-token: write/);
   assert.doesNotMatch(probe, /permission-[\w-]+: write|TF_TOKEN_GITHUB|TF_STATE_PASSPHRASE|LATEST_APPLY_RUN_ID|private-key:/);
   assert.match(probe, /GITHUB_TOKEN: \$\{\{ steps\.scan_token\.outputs\.token \}\}/);
   assert.match(probe, /test -n "\$GITHUB_TOKEN"/);
-  assert.match(probe, /name: ghqr-oidc-probe-report/);
+  assert.match(probe, /name: ghqr-report/);
   for (const scope of ['secret-scanning-alerts', 'security-events', 'vulnerability-alerts']) {
     assert.ok(probe.includes('permission-' + scope + ': read'));
     assert.equal(workflow.split('permission-' + scope + ':').length, 2);
   }
-  const statusCheck = probe.split('name: Check alert endpoint availability (status only)')[1].split('name: Run OIDC probe')[0];
+  const statusCheck = probe.split('name: Check alert endpoint availability (status only)')[1].split('name: Run GHQR scan')[0];
   assert.match(statusCheck, /--output \/dev\/null --write-out '%\{http_code\}'/);
   assert.match(statusCheck, /for endpoint in dependabot code-scanning secret-scanning/);
   assert.match(statusCheck, /printf '%s alerts: HTTP %s\\n'/);
-  const digest = weekly.match(/sha256='([a-f0-9]{64})'/)[1];
-  const version = weekly.match(/version='([^']+)'/)[1];
-  assert.ok(probe.includes(`sha256='${digest}'`));
-  assert.ok(probe.includes(`version='${version}'`));
+  assert.match(probe, /retention-days: 90/);
+  assert.match(probe, /sha256='[a-f0-9]{64}'/);
+  assert.match(probe, /version='v\.\d+\.\d+\.\d+'/);
+  assert.match(probe, /sha256sum -c -/);
+  assert.match(statusCheck, /if \[\[ "\$status" != 200 \]\]; then\n +unavailable=1/);
+  assert.match(statusCheck, /if \[\[ "\$unavailable" != 0 \]\]; then[\s\S]*exit 1/);
 });
