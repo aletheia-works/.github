@@ -44,11 +44,10 @@ local Apply callers use `terraform-apply-oidc.yml`.
 | `.github/workflows/terraform-apply-oidc.yml` | Local-only reusable OIDC Apply + auto-filed failure issue |
 | `.github/workflows/terraform-autofix.yml` | Reusable — `tofu fmt -recursive` and pushes fixes back to the PR branch, for a PR from the calling repo or by someone with write access to it |
 | `.github/workflows/opentofu-plan.yml` | Local OIDC Plan + sanitized PR comments for both modules |
-| `.github/workflows/org-terraform-apply.yml` | Thin caller for this repo's `infra/github-org/` |
+| `.github/workflows/org-terraform-apply.yml` | Apply and Backup for this repo's `infra/github-org/` |
 | `.github/workflows/org-terraform-autofix.yml` | Thin caller — runs `terraform-autofix` against `infra/github-org/` |
 | `.github/workflows/seed-state.yml` | `workflow_dispatch` — one-off state bootstrap / recovery via `tofu import` |
 | `.github/workflows/terraform-state-backup.yml` | Reusable — encrypted state artifact renewal |
-| `.github/workflows/org-terraform-state-backup.yml` | Thin caller — weekly and post-apply renewal of this module's recorded encrypted state artifact |
 
 ### Why reusable workflows, and does OpenTofu care?
 
@@ -211,7 +210,7 @@ and `state_run_id_variable=LATEST_APPLY_RUN_ID`. Verify all imports before re-en
 ## State management
 
 State lives only as an encrypted GitHub Actions artifact in this repo
-(90-day retention). The backup workflow uploads a new artifact weekly and
+(90-day retention). The Apply workflow's backup operation uploads a new artifact weekly and
 after a successful apply, then moves the recorded run-ID variable. The
 recorded artifact retains its original expiry if that variable is not
 updated. State is not published to Release Assets. A `concurrency` group keyed on the
@@ -250,7 +249,7 @@ workflows cannot restore that copy after the original artifact expires;
 using it requires a separately reviewed restore in GitHub Actions.
 
 Before editing either repository variable, an owner must disable both
-`org-terraform-apply.yml` and `org-terraform-state-backup.yml` in the Actions
+`org-terraform-apply.yml` (both operations) and the retired `org-terraform-state-backup.yml` caller in the Actions
 UI, then verify no apply, backup or seed run for this module is running
 or queued. Do not dispatch a concurrent seed or make concurrent manual
 state edits. GitHub's variable-update API does not provide an atomic
@@ -266,10 +265,11 @@ separately reviewed corrective PR, then verify from the new main.
 Do not allow any main merges during verification.
 Both recorded and partial artifacts retain their own expiry while backup
 is disabled. Check both deadlines. For an extended pause with no import
-or manual state edit underway, an owner may re-enable only backup,
-dispatch a fresh backup before the recorded artifact expires, and verify
-successful renewal of the correct recorded artifact. Disable and drain
-it again before resuming reconciliation. Keep apply disabled. Backup
+or manual state edit underway, keep the maintenance freeze in effect.
+An owner may temporarily enable the combined caller and dispatch only
+`operation=backup` before the recorded artifact expires. Do not dispatch
+Apply or permit any main merges. Verify renewal of the correct recorded
+artifact, then disable and drain the caller before resuming reconciliation. Backup
 does not renew the partial artifact.
 
 Inspect the run named in the marker and the live resources. If its
@@ -320,16 +320,15 @@ policy and reconcile its state (see the policy-import example in
 [`main.tf`](main.tf)). Follow the stop-and-migrate rule above if its
 address is already managed under an old ID; retry verification using a
 new or updated verification PR. Do not bypass plan verification.
-Otherwise close the temporary PR. Re-enable the backup caller, dispatch
-a fresh backup and verify it successfully renewed the correct recorded
-artifact before re-enabling apply. If renewal fails, keep apply disabled
-until the recorded state is established and renewed. Pushes while apply
-was disabled are not replayed. While the maintenance freeze is still in
-effect, fetch main again and verify that its tip matches the recorded
-merge base of the successfully planned PR head. Re-enable apply and
-repeat that fetch and comparison before dispatching an apply or ending
-the freeze. If main has changed, stop, disable and drain apply and
-backup again, and repeat
+Otherwise close the temporary PR. While the maintenance freeze is still
+in effect, fetch main again and verify that its tip matches the recorded
+merge base of the successfully planned PR head. Re-enable the combined
+caller and dispatch only `operation=backup`. Verify that it renewed the
+correct recorded artifact. If renewal fails, disable and drain the caller
+until the recorded state is established and renewed. Pushes while the
+caller was disabled are not replayed. Repeat the fetch and comparison
+before dispatching `operation=apply` or ending the freeze. If main has
+changed, stop, disable and drain both operations again, and repeat
 verification with a new or updated PR based on current main; rerunning
 the old PR head is not sufficient. Dispatch a fresh Apply only for reviewed unapplied changes and confirm
 its result. Do not dispatch an Apply when the expected changes have not

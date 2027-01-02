@@ -1,7 +1,7 @@
 name: OpenTofu Operations
 
-# Initial cutover and routine operations share the exact main-only Seed
-# federation entrypoint, with distinct events and operation guards.
+# Exact main-only federation callers share Apply, fresh backup dispatch,
+# and artifact renewal, with module-specific authentication guards.
 
 on:
   workflow_call:
@@ -52,24 +52,32 @@ jobs:
           OPERATION: ${{ inputs.operation }}
         with:
           script: |
-            if (!['paludarium', 'formicarium', 'vivarium', 'coi-serviceworker'].includes(process.env.MODULE) ||
+            const localCallers = {
+              'github-org': 'org-terraform-apply.yml',
+              dotgithub: 'dotgithub-terraform-apply.yml',
+            };
+            const caller = Object.hasOwn(localCallers, process.env.MODULE) ? localCallers[process.env.MODULE] : undefined;
+            if (!(caller || ['paludarium', 'formicarium', 'vivarium', 'coi-serviceworker'].includes(process.env.MODULE)) ||
                 context.repo.owner !== 'aletheia-works' || context.repo.repo !== '.github' ||
                 context.ref !== 'refs/heads/main') {
               throw new Error('Unexpected central backup dispatch');
             }
-            const initial = process.env.OPERATION === 'apply-central' && context.eventName === 'workflow_dispatch' &&
+            const initial = !caller && process.env.OPERATION === 'apply-central' && context.eventName === 'workflow_dispatch' &&
               process.env.GITHUB_WORKFLOW_REF === 'aletheia-works/.github/.github/workflows/opentofu-seed.yml@refs/heads/main' &&
               context.payload.inputs?.operation === 'apply-central' && context.payload.inputs?.module === process.env.MODULE;
-            const routine = process.env.OPERATION === 'apply' &&
+            const routine = !caller && process.env.OPERATION === 'apply' &&
               process.env.GITHUB_WORKFLOW_REF === 'aletheia-works/.github/.github/workflows/opentofu-seed.yml@refs/heads/main' &&
               (context.eventName === 'push' || (context.eventName === 'workflow_dispatch' &&
                 context.payload.inputs?.operation === 'apply' && context.payload.inputs?.module === process.env.MODULE));
-            if (!initial && !routine) {
+            const local = caller && process.env.OPERATION === 'apply' &&
+              process.env.GITHUB_WORKFLOW_REF === 'aletheia-works/.github/.github/workflows/' + caller + '@refs/heads/main' &&
+              (context.eventName === 'push' || (context.eventName === 'workflow_dispatch' && context.payload.inputs?.operation === 'apply'));
+            if (!initial && !routine && !local) {
               throw new Error('Unexpected central backup dispatch');
             }
             await github.rest.actions.createWorkflowDispatch({
-              ...context.repo, workflow_id: 'opentofu-seed.yml', ref: 'main',
-              inputs: { module: process.env.MODULE, operation: initial ? 'backup-central' : 'backup' },
+              ...context.repo, workflow_id: caller || 'opentofu-seed.yml', ref: 'main',
+              inputs: local ? { operation: 'backup' } : { module: process.env.MODULE, operation: initial ? 'backup-central' : 'backup' },
             });
 
       - name: Report backup dispatch failure
@@ -81,7 +89,7 @@ jobs:
           script: |
             await github.rest.issues.create({
               ...context.repo,
-              title: 'Central state backup dispatch failed: ' + process.env.MODULE,
+              title: 'State backup dispatch failed: ' + process.env.MODULE,
               body: 'The Apply published state, but the automatic backup dispatch failed. Verify the current pointer and dispatch a fresh backup for the module (backup-central during cutover) before the encrypted artifact expires. Run: ' + context.runId,
             });
 
@@ -93,7 +101,7 @@ jobs:
       id-token: write
     uses: ./.github/workflows/terraform-state-backup-oidc.yml
     with:
-      state_artifact_name: ${{ format('terraform-state-{0}', inputs.module) }}
-      state_run_id_variable: ${{ inputs.module == 'paludarium' && 'LATEST_APPLY_RUN_ID_PALUDARIUM' || inputs.module == 'formicarium' && 'LATEST_APPLY_RUN_ID_FORMICARIUM' || inputs.module == 'vivarium' && 'LATEST_APPLY_RUN_ID_VIVARIUM' || inputs.module == 'coi-serviceworker' && 'LATEST_APPLY_RUN_ID_COI_SERVICEWORKER' || '' }}
+      state_artifact_name: ${{ inputs.module == 'github-org' && 'terraform-state' || format('terraform-state-{0}', inputs.module) }}
+      state_run_id_variable: ${{ inputs.module == 'github-org' && 'LATEST_APPLY_RUN_ID' || inputs.module == 'dotgithub' && 'LATEST_APPLY_RUN_ID_DOTGITHUB' || inputs.module == 'paludarium' && 'LATEST_APPLY_RUN_ID_PALUDARIUM' || inputs.module == 'formicarium' && 'LATEST_APPLY_RUN_ID_FORMICARIUM' || inputs.module == 'vivarium' && 'LATEST_APPLY_RUN_ID_VIVARIUM' || inputs.module == 'coi-serviceworker' && 'LATEST_APPLY_RUN_ID_COI_SERVICEWORKER' || '' }}
       module_label: ${{ inputs.module }}
-      working_directory: ${{ format('infra/repositories/{0}', inputs.module) }}
+      working_directory: ${{ inputs.module == 'github-org' && 'infra/github-org' || inputs.module == 'dotgithub' && 'infra/dotgithub' || format('infra/repositories/{0}', inputs.module) }}

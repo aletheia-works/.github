@@ -65,16 +65,22 @@ jobs:
         with:
           script: |
             const callers = {
-              'aletheia-works/.github/.github/workflows/org-terraform-state-backup.yml@refs/heads/main': {
+              'aletheia-works/.github/.github/workflows/org-terraform-apply.yml@refs/heads/main': {
                 directory: 'infra/github-org', artifact: 'terraform-state',
-                variable: 'LATEST_APPLY_RUN_ID', apply: '.github/workflows/org-terraform-apply.yml',
+                variable: 'LATEST_APPLY_RUN_ID',
               },
-              'aletheia-works/.github/.github/workflows/dotgithub-terraform-state-backup.yml@refs/heads/main': {
+              'aletheia-works/.github/.github/workflows/dotgithub-terraform-apply.yml@refs/heads/main': {
                 directory: 'infra/dotgithub', artifact: 'terraform-state-dotgithub',
-                variable: 'LATEST_APPLY_RUN_ID_DOTGITHUB', apply: '.github/workflows/dotgithub-terraform-apply.yml',
+                variable: 'LATEST_APPLY_RUN_ID_DOTGITHUB',
               },
             };
             const ref = process.env.GITHUB_WORKFLOW_REF;
+            if (Object.hasOwn(callers, ref) &&
+                (process.env.GITHUB_RUN_ATTEMPT !== '1' ||
+                 !(context.eventName === 'workflow_dispatch' && context.payload.inputs?.operation === 'backup' ||
+                   context.eventName === 'schedule' && context.payload.schedule === '0 3 * * 1'))) {
+              throw new Error('Combined backups require a fresh dispatch or exact schedule');
+            }
             const routineRef = 'aletheia-works/.github/.github/workflows/opentofu-seed.yml@refs/heads/main';
             const module = process.env.MODULE_DIR?.split('/').at(-1);
             const external = context.payload.inputs?.module;
@@ -105,17 +111,8 @@ jobs:
               throw new Error('OIDC backup requires the trusted main-only entrypoint');
             }
             const target = callers[ref];
-            // The main ref alone is not a trust boundary for workflow_run.
-            // Accept only successful applies from the exact trusted caller.
-            const run = context.payload.workflow_run;
-            const trustedApply = run?.conclusion === 'success' &&
-              run.head_repository?.full_name === 'aletheia-works/.github' &&
-              run.head_branch === 'main' &&
-              run.path === target.apply &&
-              ['push', 'workflow_dispatch'].includes(run.event);
-            if (!['schedule', 'workflow_dispatch'].includes(context.eventName) &&
-                !(context.eventName === 'workflow_run' && trustedApply)) {
-              throw new Error('Unexpected OIDC backup event or apply provenance');
+            if (!['schedule', 'workflow_dispatch'].includes(context.eventName)) {
+              throw new Error('Unexpected OIDC backup event');
             }
             if (process.env.MODULE_DIR !== target.directory ||
                 process.env.STATE_ARTIFACT_NAME !== target.artifact ||
