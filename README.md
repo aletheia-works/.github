@@ -10,13 +10,18 @@ This repository holds **org-wide defaults and shared CI** for [aletheia-works](h
 | `CONTRIBUTING.md` | Shared contribution expectations |
 | `.github/ISSUE_TEMPLATE/*.yml` | Default issue forms for new repos |
 | `.github/PULL_REQUEST_TEMPLATE.md` | Default PR template |
-| `.github/workflows/*.yml` | Reusable workflows (`workflow_call`) — `terraform-plan`, `terraform-apply`, `terraform-autofix`, `commitlint`, `claude-review`, `dependency-review`, `labeler`, `assign` — plus repo-local automations (thin callers such as `dotgithub-claude-review`, `seed-state`, `terraform-state-backup`, `ghqr-weekly`) |
+| `.github/workflows/*.yml` | Reusable workflows (`workflow_call`) — `terraform-plan`, `terraform-apply`, `terraform-autofix`, `commitlint`, `claude-review`, `dependency-review`, `labeler`, `assign` — plus repo-local automations (thin callers such as `dotgithub-claude-review`, `seed-state`, `terraform-state-backup`, `opentofu-seed`) |
 | `actions/install-playwright/` | Composite action: `playwright install --with-deps` with the apt packages it downloads cached |
 | `infra/github-org/` | OpenTofu config for org-level GitHub settings |
 | `tests/` | Credential-free workflow regression tests |
 | `infra/dotgithub/` | OpenTofu config for this `.github` repository's own settings |
 | `brand/` | Org icon and shared brand assets |
 | `mise.toml` | Tool versions for local authoring and Markdown lint CI; OpenTofu plan/apply runs in CI |
+
+GHQR scans the organization every Monday at 00:00 UTC using a read-only OIDC
+installation token. For an on-demand scan, run the OpenTofu Seed and
+Repositories (OIDC) workflow on main with module `github-org` and operation
+`ghqr`. Reports are stored in the `ghqr-report` artifact for 90 days.
 
 Individual repositories may override any of the org-wide health files (`SECURITY.md`, `CODE_OF_CONDUCT.md`, `CONTRIBUTING.md`, issue/PR templates) by placing their own versions in the repo root or `.github/`.
 
