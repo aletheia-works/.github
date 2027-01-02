@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { readFileSync } = require('node:fs');
+const { existsSync, readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { test } = require('node:test');
 
@@ -112,16 +112,15 @@ for (const [kind, contract] of Object.entries(contracts)) {
     assert.deepEqual(declaredSecrets(yaml), [...contract].sort());
     assert.deepEqual(usedSecrets(yaml), [...contract].sort());
   });
-  for (const module of ['dotgithub', 'org']) {
-    if (kind === 'apply' || kind === 'plan') continue;
-    test(module + ' ' + kind + ' passes precisely the declared names', () => {
-      const caller = workflow(module + '-terraform-' + kind);
-      assert.ok(caller.includes('uses: ./.github/workflows/terraform-' + kind + '.yml'));
-      assert.deepEqual(mappedSecrets(caller), [...contract].sort());
-      assert.deepEqual(usedSecrets(caller), [...contract].sort());
-    });
-  }
 }
+
+test('central formatting is check-only and has no legacy PAT writers', () => {
+  for (const module of ['dotgithub', 'org']) {
+    assert.equal(existsSync(join(__dirname, '..', '.github', 'workflows', module + '-terraform-autofix.yml')), false);
+  }
+  assert.deepEqual(usedSecrets(workflow('opentofu-validate')), []);
+  assert.match(workflow('opentofu-validate'), /tofu fmt -check -recursive/);
+});
 
 test('local OIDC Plan uses only the state passphrase', () => {
   assert.deepEqual(usedSecrets(workflow('opentofu-plan')), [passphrase]);
@@ -166,7 +165,7 @@ test('only real secret use counts, not the caller example or inline YAML comment
 });
 
 test('secret names with digits or lowercase and compact mappings cannot hide', () => {
-  const caller = workflow('org-terraform-autofix');
+  const caller = workflow('org-terraform-apply');
   const reusable = workflow('terraform-autofix');
   for (const extra of ['TF_TOKEN_GITHUB2', 'tf_extra']) {
     const declaration = '    secrets:\n      ' + extra + ':\n        description: "Extra"\n        required: false';
@@ -179,11 +178,11 @@ test('secret names with digits or lowercase and compact mappings cannot hide', (
 
 test('unrecognised and duplicate declarations/mappings fail closed', () => {
   const reusable = workflow('terraform-autofix');
-  const caller = workflow('org-terraform-autofix');
+  const caller = workflow('org-terraform-apply');
   assert.throws(() => declaredSecrets(reusable.replace('    secrets:', '    secrets:\n      EXTRA: { required: false }')), /unrecognised/);
   assert.throws(() => mappedSecrets(caller.replace('    secrets:', '    secrets:\n      EXTRA: invalid')), /unrecognised/);
   assert.throws(() => mappedSecrets(caller.replace('    secrets:', '    secrets: inherit')), /block secrets map/);
-  assert.throws(() => mappedSecrets(caller.replace('    secrets:', '    secrets:\n      TF_TOKEN_GITHUB: ${{ secrets.TF_TOKEN_GITHUB }}')), /duplicate/);
+  assert.throws(() => mappedSecrets(caller.replace('    secrets:', '    secrets:\n      TF_STATE_PASSPHRASE: ${{ secrets.TF_STATE_PASSPHRASE }}')), /duplicate/);
   assert.throws(() => usedSecrets("env:\n  TOKEN: ${{ secrets[inputs.secret_name] }}"), /dynamic/);
 });
 
