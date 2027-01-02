@@ -74,6 +74,29 @@ test('Lost-state recovery requires exact pointer, absent artifact and disabled d
   f.env.EXPECTED_RECOVERY_SOURCE = ''; await assert.rejects(artifact(f.args), /unavailable/);
 });
 
+test('lost-state recovery checks only the correct combined caller and all active run statuses', async () => {
+  for (const [artifactName, caller] of [['terraform-state', 'org-terraform-apply.yml'], ['terraform-state-dotgithub', 'dotgithub-terraform-apply.yml']]) {
+    const f = fixture();
+    Object.assign(f.env, { ARTIFACT: artifactName, EXPECTED_RECOVERY_SOURCE: '12', OPERATION: 'import' });
+    f.live = false;
+    const seen = [];
+    f.args.github.rest.actions.getWorkflow = async ({ workflow_id }) => {
+      assert.equal(workflow_id, caller);
+      return { data: { state: 'disabled_manually' } };
+    };
+    f.args.github.rest.actions.listWorkflowRuns = async ({ workflow_id, status }) => {
+      assert.equal(workflow_id, caller);
+      seen.push(status);
+      return { data: { total_count: 0 } };
+    };
+    await artifact(f.args);
+    assert.deepEqual(seen, ['queued', 'in_progress', 'waiting', 'pending', 'requested']);
+    assert.equal(f.output.download, 'false');
+    f.args.github.rest.actions.getWorkflow = async () => { throw new Error('workflow unavailable'); };
+    await assert.rejects(artifact(f.args), /workflow unavailable/);
+  }
+});
+
 test('Import publication checks live state and only advances the matching pointer', async () => {
   const f = fixture(); f.env.OPERATION = 'import';
   await publish(f.args); assert.deepEqual(f.writes, [['update', '24']]);

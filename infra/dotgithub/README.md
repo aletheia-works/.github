@@ -138,8 +138,8 @@ If the organization Actions event policy for
 `dotgithub-claude-review.yml` is missing or no longer permits
 `pull_request_target`, a review check may never be reported, even on a
 bot PR. Before restoring the policy, an organization owner must freeze
-changes affecting the org module and disable and drain both
-`org-terraform-apply.yml` (both operations) and the retired `org-terraform-state-backup.yml` caller.
+changes affecting the org module and disable and drain
+`org-terraform-apply.yml` (both operations).
 Follow the [organization recovery procedure](../github-org/README.md#interrupted-apply),
 including its stop-and-migrate rule for replaced resources, verification,
 and safe re-enablement steps. Restore only the narrowly scoped policy,
@@ -168,8 +168,8 @@ of the replacement before merging or enabling auto-merge.
 
 ### First-time bootstrap (import existing repo)
 
-Before the first import, disable and drain the module's apply and
-backup callers using the [recovery procedure](#interrupted-apply) below.
+Before the first import, disable and drain the module's combined Apply and Backup
+caller using the [recovery procedure](#interrupted-apply) below.
 Keep them disabled until all imports and verification are complete.
 
 The `.github` repository pre-existed this module, so
@@ -223,8 +223,8 @@ two runs at once. Plan only reads the state and runs
 in its own per-PR group. Once the run-id variable is set, plan, apply
 and seed-state fail if its artifact cannot be downloaded instead of
 carrying on with an empty state (see `infra/github-org/README.md`).
-For confirmed state loss, disable and drain the apply and backup
-callers before the first recovery import. Use all three module inputs
+For confirmed state loss, disable and drain the combined Apply and Backup
+caller before the first recovery import. Use all three module inputs
 from the bootstrap examples plus both recovery inputs as documented
 there, using this module's `LATEST_APPLY_RUN_ID_DOTGITHUB` value.
 After the first import, disable both recovery inputs and import each
@@ -248,12 +248,12 @@ storage with the key managed separately may aid recovery, but the current
 workflows cannot restore that copy after the original artifact expires;
 using it requires a separately reviewed restore in GitHub Actions.
 
-Before editing either repository variable, an owner must disable both
-`dotgithub-terraform-apply.yml` (both operations) and the retired `dotgithub-terraform-state-backup.yml` caller in the Actions
+Before editing either repository variable, an owner must disable
+`dotgithub-terraform-apply.yml` (both operations) in the Actions
 UI, then verify no apply, backup or seed run for this module is running
 or queued. Do not dispatch a concurrent seed or make concurrent manual
 state edits. GitHub's variable-update API does not provide an atomic
-compare-and-swap; disabling and draining both callers is required, not
+compare-and-swap; disabling and draining the combined caller is required, not
 optional, even if no backup is currently running. Keep them disabled
 throughout reconciliation. Coordinate a maintenance window with all
 maintainers: freeze all merges to main (including automated merges)
@@ -318,7 +318,7 @@ investigate. If the organization Actions event policy allowing
 `pull_request_target` is missing, follow the [org recovery procedure](../github-org/README.md#interrupted-apply).
 Before restoring that policy or making any org state edit or import,
 also freeze changes affecting the org module and disable and drain
-`org-terraform-apply.yml` (both operations) and the retired `org-terraform-state-backup.yml` caller as well.
+`org-terraform-apply.yml` (both operations) as well.
 Follow that procedure, including its stop-and-migrate rule for a replaced
 resource; retry verification using a new or updated verification PR.
 Verify both affected modules before re-enabling either apply.

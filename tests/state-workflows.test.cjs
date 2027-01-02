@@ -470,7 +470,7 @@ test('backup OIDC authentication binds combined main callers to their own state,
 test('combined local callers own all backup events with no legacy writers or PAT fallback', () => {
   for (const [caller, module] of [['org', 'github-org'], ['dotgithub', 'dotgithub']]) {
     const entry = workflow(caller + '-terraform-apply');
-    const retired = workflow(caller + '-terraform-state-backup');
+    assert.equal(require('node:fs').existsSync(require('node:path').join(__dirname, '../.github/workflows/' + caller + '-terraform-state-backup.yml')), false);
     assert.ok(entry.includes("github.repository == 'aletheia-works/.github'"));
     assert.ok(entry.includes("github.ref == 'refs/heads/main'"));
     assert.ok(entry.includes("github.event.schedule == '0 3 * * 1'"));
@@ -481,8 +481,6 @@ test('combined local callers own all backup events with no legacy writers or PAT
     assert.ok(entry.includes("uses: ./.github/workflows/opentofu-operations.yml"));
     assert.ok(entry.includes("module: " + module));
     assert.doesNotMatch(entry, /TF_TOKEN_GITHUB|private-key:|workflow_run:/);
-    assert.doesNotMatch(retired, /schedule:|workflow_run:|id-token: write|actions: write|uses:|secrets:/);
-    assert.match(retired, /exit 1/);
   }
   assert.doesNotMatch(workflow('opentofu'), /terraform-state-backup|backup-github-org|backup-dotgithub/);
   assert.match(backup, /\npermissions:\n  contents: read\n  actions: write/);
@@ -524,8 +522,6 @@ test('dotgithub caller enables normal OIDC Apply only on trusted main', () => {
   assert.ok(caller.includes("module: dotgithub"));
   assert.match(caller, /secrets:\n      TF_STATE_PASSPHRASE: \$\{\{ secrets\.TF_STATE_PASSPHRASE \}\}/);
   assert.doesNotMatch(caller, /TF_TOKEN_GITHUB|private-key:|pull_request_target:|workflows\/terraform-apply\.yml'/);
-  const backupCaller = workflow('dotgithub-terraform-state-backup');
-  assert.doesNotMatch(backupCaller, /workflow_run:|schedule:/);
 });
 
 

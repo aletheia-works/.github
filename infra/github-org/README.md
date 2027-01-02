@@ -160,8 +160,8 @@ pending marker, reconcile if necessary, and use a fresh current-main run.
 
 ### First-time bootstrap (import existing org)
 
-Before the first import, disable and drain the module's apply and
-backup callers using the [recovery procedure](#interrupted-apply) below.
+Before the first import, disable and drain the module's combined Apply and Backup
+caller using the [recovery procedure](#interrupted-apply) below.
 Keep them disabled until all imports and verification are complete.
 
 When the live org pre-existed this module, each org-scoped resource has
@@ -226,7 +226,7 @@ its artifact cannot be downloaded instead of carrying on with an empty
 state. To rebuild a confirmed lost state, dispatch `seed-state.yml` with
 `start_from_empty_state=true` and `expected_recovery_source` set to the
 exact current value of `LATEST_APPLY_RUN_ID`. Before the first recovery
-import, disable and drain the apply and backup callers as described below. After the first import, disable both recovery
+import, disable and drain the combined Apply and Backup caller as described below. After the first import, disable both recovery
 inputs and import each remaining live resource in a fresh workflow run.
 Verify all imports and follow the verification and backup steps below
 before re-enabling apply. Never chain seed and apply in the same run.
@@ -248,12 +248,12 @@ storage with the key managed separately may aid recovery, but the current
 workflows cannot restore that copy after the original artifact expires;
 using it requires a separately reviewed restore in GitHub Actions.
 
-Before editing either repository variable, an owner must disable both
-`org-terraform-apply.yml` (both operations) and the retired `org-terraform-state-backup.yml` caller in the Actions
+Before editing either repository variable, an owner must disable
+`org-terraform-apply.yml` (both operations) in the Actions
 UI, then verify no apply, backup or seed run for this module is running
 or queued. Do not dispatch a concurrent seed or make concurrent manual
 state edits. GitHub's variable-update API does not provide an atomic
-compare-and-swap; disabling and draining both callers is required, not
+compare-and-swap; disabling and draining the combined caller is required, not
 optional, even if no backup is currently running. Keep them disabled
 throughout reconciliation. Coordinate a maintenance window with all
 maintainers: freeze all merges to main (including automated merges)
