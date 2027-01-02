@@ -53,6 +53,19 @@ async function mintVariablesToken({ core, env, fetch, access = 'write', reposito
   return token;
 }
 
+async function mintAwsStateToken({ core, context, env, fetch, access }) {
+  // Keep the migration-source token API read-only. AWS state has a separate
+  // exact caller identity and only Variables access within that repository.
+  const repository = context.repo.repo;
+  if (context.repo.owner !== 'aletheia-works' || !['formicarium', 'vivarium'].includes(repository) ||
+      context.ref !== 'refs/heads/main' || env.GITHUB_RUN_ATTEMPT !== '1' ||
+      env.GITHUB_WORKFLOW_REF !== 'aletheia-works/' + repository + '/.github/workflows/aws-terraform-apply.yml@refs/heads/main' ||
+      !['read', 'write'].includes(access)) {
+    throw new Error('Invalid AWS state token scope');
+  }
+  return mintScopedRepositoryToken({ core, env, fetch, repository, permissions: { actions_variables: access } });
+}
+
 async function mintRepositoryProviderToken({ core, env, fetch, repository, access = 'read' }) {
   if (!['paludarium', 'formicarium', 'vivarium', 'coi-serviceworker'].includes(repository) || !['read', 'write'].includes(access)) {
     throw new Error('Invalid repository provider scope');
@@ -214,4 +227,4 @@ async function cleanup({ core, context, env, fetch }) {
   }
 }
 
-module.exports = { mint, probe, cleanup, mintVariablesToken, mintRepositoryProviderToken, revokeVariablesToken, readPlanPointer, readMigrationPointer };
+module.exports = { mint, probe, cleanup, mintVariablesToken, mintRepositoryProviderToken, revokeVariablesToken, readPlanPointer, readMigrationPointer, mintAwsStateToken };

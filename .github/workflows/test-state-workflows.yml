@@ -29,6 +29,9 @@ on:
       - ".github/scripts/opentofu-oidc-plan.cjs"
       - ".github/scripts/opentofu-oidc-live-plan.sh"
       - ".github/scripts/opentofu-oidc-variables.cjs"
+      - ".github/scripts/aws-oidc-state.cjs"
+      - ".github/actions/aws-state/**"
+      - "tests/aws-oidc-state.test.cjs"
       - "tests/opentofu-oidc-plan.test.cjs"
       - "tests/opentofu-oidc-variables.test.cjs"
       - ".github/workflows/terraform-state-backup.yml"
@@ -67,6 +70,9 @@ on:
       - ".github/scripts/opentofu-oidc-plan.cjs"
       - ".github/scripts/opentofu-oidc-live-plan.sh"
       - ".github/scripts/opentofu-oidc-variables.cjs"
+      - ".github/scripts/aws-oidc-state.cjs"
+      - ".github/actions/aws-state/**"
+      - "tests/aws-oidc-state.test.cjs"
       - "tests/opentofu-oidc-plan.test.cjs"
       - "tests/opentofu-oidc-variables.test.cjs"
       - ".github/workflows/terraform-state-backup.yml"
@@ -93,7 +99,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: node --test tests/state-workflows.test.cjs tests/opentofu-oidc-plan.test.cjs tests/opentofu-oidc-variables.test.cjs tests/opentofu-oidc-seed.test.cjs tests/opentofu-state-migration.test.cjs tests/opentofu-repository-operations.test.cjs
+      # Exercise the real composite on an unauthorized repository. It must
+      # reject before requesting an OIDC token or reading a state pointer.
+      - name: Reject AWS state access from this repository
+        id: aws_state_guard
+        continue-on-error: true
+        uses: ./.github/actions/aws-state
+        with:
+          client-id: synthetic-test
+          operation: read
+      - name: Require rejection
+        if: steps.aws_state_guard.outcome != 'failure'
+        run: exit 1
+      - run: node --test tests/state-workflows.test.cjs tests/opentofu-oidc-plan.test.cjs tests/opentofu-oidc-variables.test.cjs tests/opentofu-oidc-seed.test.cjs tests/opentofu-state-migration.test.cjs tests/opentofu-repository-operations.test.cjs tests/aws-oidc-state.test.cjs
       - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
         with:
           tofu_version: latest
