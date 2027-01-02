@@ -194,8 +194,6 @@ locals {
         ".github/workflows/tofu-fmt-autofix.yml",
         # `.github`'s own workflows for its infra/ modules.
         ".github/workflows/dotgithub-claude-review.yml",
-        ".github/workflows/dotgithub-terraform-autofix.yml",
-        ".github/workflows/org-terraform-autofix.yml",
         ".github/workflows/opentofu-plan.yml",
       ]
     }

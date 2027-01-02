@@ -34,7 +34,9 @@ needing the tofu apply pipeline.
 
 This module is operated **exclusively from GitHub Actions** — there is
 no local plan or apply workflow. Local Plan uses `opentofu-plan.yml`;
-Apply and Autofix use thin callers of the reusable workflows.
+Apply uses a thin caller of the reusable workflow. Formatting checks never write to PR branches.
+Run `tofu fmt -recursive` from the affected module and sign the correction
+commit to keep the Owner-signed Plan eligible.
 
 Live Plan is automatic only for the current PR head signed by its active
 organization Owner author, from that Owner's fork or this repository.
@@ -42,16 +44,15 @@ All relevant PRs receive credential-free formatting and validation.
 
 | File | Purpose |
 |---|---|
-| `.github/workflows/opentofu-validate.yml` | Credential-free formatting and validation for both local modules |
+| `.github/workflows/opentofu-validate.yml` | Credential-free formatting and validation for all six central modules |
 | `.github/workflows/opentofu-plan.yml` | Local OIDC Plan + sanitized PR comments for both modules |
 | `.github/workflows/dotgithub-terraform-apply.yml` | Apply on push to `main`; weekly and post-Apply encrypted backup |
-| `.github/workflows/dotgithub-terraform-autofix.yml` | Thin caller — `tofu fmt -recursive` and pushes fixes back to the PR branch, for a PR from this repo or by someone with write access to it |
 | `.github/workflows/seed-state.yml` | `workflow_dispatch` — one-off state bootstrap / recovery via `tofu import` (target this module by passing all three module inputs from the bootstrap example) |
 
 State is shipped as the `terraform-state-dotgithub` artifact and the
 latest run id is tracked in the `LATEST_APPLY_RUN_ID_DOTGITHUB` repo
-variable. Local Plan and reusable Apply/autofix logic live in
-`opentofu-plan.yml` / `terraform-apply-oidc.yml` / `terraform-autofix.yml`
+variable. Local Plan and reusable Apply logic live in
+`opentofu-plan.yml` / `terraform-apply-oidc.yml`
 — see [`infra/github-org/README.md`](../github-org/README.md#why-reusable-workflows-and-does-opentofu-care)
 for the isolation rationale.
 

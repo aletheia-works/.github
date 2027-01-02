@@ -31,6 +31,10 @@ catches up.
 
 ## CI workflows
 
+All six central modules use read-only formatting checks. Run
+`tofu fmt -recursive` from the affected module and sign the correction commit
+so that Owner-signed Plan remains eligible.
+
 Shared Plan and legacy Apply logic lives in `.github/workflows/terraform-plan.yml`
 and `.github/workflows/terraform-apply.yml`. Each consumer repo calls these
 reusable workflows through a thin wrapper. Only this repository's two
@@ -38,14 +42,13 @@ local Apply callers use `terraform-apply-oidc.yml`.
 
 | File | Purpose |
 |---|---|
-| `.github/workflows/opentofu-validate.yml` | Credential-free formatting and validation for both local modules |
+| `.github/workflows/opentofu-validate.yml` | Credential-free formatting and validation for all six central modules |
 | `.github/workflows/terraform-plan.yml` | Reusable — `tofu plan` + PR comment |
 | `.github/workflows/terraform-apply.yml` | Reusable PAT-based Apply for consumer repositories |
 | `.github/workflows/terraform-apply-oidc.yml` | Local-only reusable OIDC Apply + auto-filed failure issue |
 | `.github/workflows/terraform-autofix.yml` | Reusable — `tofu fmt -recursive` and pushes fixes back to the PR branch, for a PR from the calling repo or by someone with write access to it |
 | `.github/workflows/opentofu-plan.yml` | Local OIDC Plan + sanitized PR comments for both modules |
 | `.github/workflows/org-terraform-apply.yml` | Apply and Backup for this repo's `infra/github-org/` |
-| `.github/workflows/org-terraform-autofix.yml` | Thin caller — runs `terraform-autofix` against `infra/github-org/` |
 | `.github/workflows/seed-state.yml` | `workflow_dispatch` — one-off state bootstrap / recovery via `tofu import` |
 | `.github/workflows/terraform-state-backup.yml` | Reusable — encrypted state artifact renewal |
 
