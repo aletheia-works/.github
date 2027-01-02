@@ -80,15 +80,14 @@ async function artifact({ github, context, core, env }) {
   const own = await github.rest.actions.listWorkflowRunArtifacts({ ...context.repo, run_id: context.runId, name: env.ARTIFACT });
   if (own.data.total_count !== 0) throw new Error('State artifact already exists; start a fresh run.');
   if (env.EXPECTED_RECOVERY_SOURCE) {
-    const prefix = env.ARTIFACT === 'terraform-state' ? 'org' : 'dotgithub';
-    for (const suffix of ['terraform-apply.yml', 'terraform-state-backup.yml']) {
-      const workflow_id = prefix + '-' + suffix;
-      const { data: workflowInfo } = await github.rest.actions.getWorkflow({ ...context.repo, workflow_id });
-      if (workflowInfo.state !== 'disabled_manually') throw new Error('Disable the module Apply and backup before lost-state recovery.');
-      for (const status of ['queued', 'in_progress', 'waiting', 'pending', 'requested']) {
-        const { data } = await github.rest.actions.listWorkflowRuns({ ...context.repo, workflow_id, status, per_page: 1 });
-        if (data.total_count !== 0) throw new Error('Drain module state writers before lost-state recovery.');
-      }
+    // Apply and Backup now share the same caller. The old backup callers
+    // were drained and their federation policies revoked before retirement.
+    const workflow_id = (env.ARTIFACT === 'terraform-state' ? 'org' : 'dotgithub') + '-terraform-apply.yml';
+    const { data: workflowInfo } = await github.rest.actions.getWorkflow({ ...context.repo, workflow_id });
+    if (workflowInfo.state !== 'disabled_manually') throw new Error('Disable the module Apply and backup before lost-state recovery.');
+    for (const status of ['queued', 'in_progress', 'waiting', 'pending', 'requested']) {
+      const { data } = await github.rest.actions.listWorkflowRuns({ ...context.repo, workflow_id, status, per_page: 1 });
+      if (data.total_count !== 0) throw new Error('Drain module state writers before lost-state recovery.');
     }
   }
   if (!validRun.test(env.RUN_ID ?? '')) {
