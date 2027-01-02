@@ -145,7 +145,7 @@ for (const module of ['dotgithub', 'org']) {
   test(module + ' OIDC Apply declares, uses and maps only the state passphrase', () => {
     const reusable = workflow('terraform-apply-oidc');
     const caller = workflow(module + '-terraform-apply');
-    assert.match(caller, /uses: \.\/\.github\/workflows\/terraform-apply-oidc\.yml/);
+    assert.match(caller, /uses: \.\/\.github\/workflows\/opentofu-operations\.yml/);
     assert.deepEqual(declaredSecrets(reusable, true), [passphrase]);
     assert.deepEqual(usedSecrets(reusable), [passphrase]);
     assert.deepEqual(mappedSecrets(caller), [passphrase]);

@@ -1,38 +1,16 @@
 name: Org Terraform State Backup
-
-# The existing caller owns every organization state backup trigger so
-# the recovery procedure can disable and drain this one workflow.
+# The legacy workflow identity is retained until the cutover is verified.
+# Its state writer has moved to the existing Apply entrypoint.
 on:
-  schedule:
-    - cron: '0 3 * * 1'
-  workflow_run:
-    workflows:
-      - "Org Terraform Apply"
-    types:
-      - completed
   workflow_dispatch:
 
 permissions: {}
 
 jobs:
-  backup:
-    if: |
-      github.repository == 'aletheia-works/.github' &&
-      github.ref == 'refs/heads/main' &&
-      (contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name) ||
-       (github.event_name == 'workflow_run' &&
-        github.event.workflow_run.conclusion == 'success' &&
-        github.event.workflow_run.head_repository.full_name == github.repository &&
-        github.event.workflow_run.head_branch == 'main' &&
-        github.event.workflow_run.path == '.github/workflows/org-terraform-apply.yml' &&
-        contains(fromJSON('["push", "workflow_dispatch"]'), github.event.workflow_run.event)))
-    permissions:
-      contents: read
-      actions: write
-      id-token: write
-    uses: ./.github/workflows/terraform-state-backup-oidc.yml
-    with:
-      state_artifact_name: terraform-state
-      state_run_id_variable: LATEST_APPLY_RUN_ID
-      module_label: github-org
-      working_directory: infra/github-org
+  retired:
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - run: |
+          echo "::error::This backup caller is retired. Use operation=backup on the module Apply workflow."
+          exit 1

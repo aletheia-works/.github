@@ -82,6 +82,9 @@ jobs:
                 process.env.GITHUB_WORKFLOW_REF !== 'aletheia-works/.github/' + target.caller + '@refs/heads/main') {
               throw new Error('OIDC Apply requires the trusted main entrypoint for its module');
             }
+            if (!external && context.eventName === 'workflow_dispatch' && context.payload?.inputs?.operation !== 'apply') {
+              throw new Error('Local Apply requires operation=apply');
+            }
             core.setOutput('module_dir', target.directory);
             core.setOutput('caller_path', target.caller);
             core.setOutput('pointer', target.pointer);
@@ -115,11 +118,12 @@ jobs:
               process.env.MODULE_DIR,
               process.env.CALLER_PATH,
               '.github/workflows/terraform-apply-oidc.yml',
+              '.github/workflows/opentofu-operations.yml',
               '.github/scripts/opentofu-oidc-apply.sh',
               '.github/scripts/opentofu-oidc-variables.cjs',
             ];
             if (process.env.CALLER_PATH === '.github/workflows/opentofu-seed.yml') {
-              inputs.push('.github/workflows/opentofu-operations.yml', '.github/scripts/opentofu-state-migration.cjs', '.github/scripts/opentofu-oidc-seed.cjs');
+              inputs.push('.github/scripts/opentofu-state-migration.cjs', '.github/scripts/opentofu-oidc-seed.cjs');
               inputs.push('.github/workflows/opentofu-repositories.yml', '.github/scripts/opentofu-repository-operations.cjs');
             }
             const fingerprint = async sha => {
@@ -420,11 +424,12 @@ jobs:
               process.env.MODULE_DIR,
               process.env.CALLER_PATH,
               '.github/workflows/terraform-apply-oidc.yml',
+              '.github/workflows/opentofu-operations.yml',
               '.github/scripts/opentofu-oidc-apply.sh',
               '.github/scripts/opentofu-oidc-variables.cjs',
             ];
             if (process.env.CALLER_PATH === '.github/workflows/opentofu-seed.yml') {
-              inputs.push('.github/workflows/opentofu-operations.yml', '.github/scripts/opentofu-state-migration.cjs', '.github/scripts/opentofu-oidc-seed.cjs');
+              inputs.push('.github/scripts/opentofu-state-migration.cjs', '.github/scripts/opentofu-oidc-seed.cjs');
               inputs.push('.github/workflows/opentofu-repositories.yml', '.github/scripts/opentofu-repository-operations.cjs');
             }
             const fingerprint = async sha => {

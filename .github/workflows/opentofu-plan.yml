@@ -14,6 +14,7 @@ on:
       - '.github/workflows/org-terraform-apply.yml'
       - '.github/workflows/dotgithub-terraform-apply.yml'
       - '.github/workflows/terraform-apply-oidc.yml'
+      - '.github/workflows/opentofu-operations.yml'
       - '.github/scripts/opentofu-oidc-apply.sh'
       - '.github/scripts/opentofu-oidc-variables.cjs'
       - '.github/scripts/opentofu-oidc-live-plan.sh'
